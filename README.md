@@ -131,6 +131,8 @@ To run the opt-in auth integration test, start the Auth emulator, select an Andr
 
 The test creates and deletes a disposable user in the local Auth emulator and checks the generated reset code. The emulator does not send a real email.
 
+For operator-only admin bootstrap and privileged-account tests, see [Privileged roles and local bootstrap](docs/PRIVILEGED_ROLES.md). These use the local Auth, Firestore, and Functions emulators.
+
 #### Offline demo data for UI development
 
 Select the **debug** build variant and open `app/src/debug/java/rs/astasad/app/ui/preview/DemoContentPreviews.kt` in Android Studio. The **Demo activities** and **Demo forum** previews show labeled, fictional content without the Firebase config or emulators.

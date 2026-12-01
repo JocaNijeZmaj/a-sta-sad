@@ -1,0 +1,20 @@
+import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import { localAdminSdk } from './adminSdk.js';
+import { privilegedAccounts } from './privilegedAccounts.js';
+
+function localAccounts() {
+  if (process.env.FUNCTIONS_EMULATOR !== 'true') {
+    throw new HttpsError('failed-precondition', 'This backend is available only in the local Functions emulator.');
+  }
+  try {
+    return privilegedAccounts(localAdminSdk(process.env.GCLOUD_PROJECT));
+  } catch {
+    throw new HttpsError('failed-precondition', 'Both local Firebase emulators must be configured.');
+  }
+}
+
+export const createPrivilegedAccount = onCall((request) =>
+  localAccounts().createPrivilegedAccount(request.auth?.uid, request.data));
+
+export const updateManagedIdentity = onCall((request) =>
+  localAccounts().updateManagedIdentity(request.auth?.uid, request.data));
