@@ -7,6 +7,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import rs.astasad.app.R
 import rs.astasad.app.ui.theme.AstaTheme
@@ -21,7 +22,8 @@ fun AstaTextField(
     supportingText: String? = null,
     errorMessage: String? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    singleLine: Boolean = true
+    singleLine: Boolean = true,
+    visualTransformation: VisualTransformation = VisualTransformation.None
 ) {
     OutlinedTextField(
         value = value,
@@ -43,6 +45,7 @@ fun AstaTextField(
         isError = errorMessage != null,
         keyboardOptions = keyboardOptions,
         singleLine = singleLine,
+        visualTransformation = visualTransformation,
         shape = MaterialTheme.shapes.medium
     )
 }
