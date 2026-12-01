@@ -96,7 +96,7 @@ export function privilegedAccounts({ auth, db }) {
       return { uid };
     },
 
-    async createPrivilegedAccount(callerUid, data) {
+    async createPrivilegedAccount(callerUid, data, { uid } = {}) {
       const caller = await requireCaller(callerUid);
       requireFields(data, ['email', 'displayName', 'role', 'schoolId']);
       const email = typeof data.email === 'string' ? data.email.trim() : '';
@@ -107,9 +107,11 @@ export function privilegedAccounts({ auth, db }) {
       const role = requireRole(data.role, privilegedRoles);
       const schoolId = schoolAssignment(data.schoolId, role);
 
+      // Only trusted in-process callers can select a UID. Callable data has its own allowlist.
+      const identity = uid === undefined ? {} : { uid: docId(uid, 'Auth UID') };
       let account;
       try {
-        account = await auth.createUser({ email, displayName, disabled: true });
+        account = await auth.createUser({ ...identity, email, displayName, disabled: true });
       } catch (failure) {
         if (failure.code === 'auth/email-already-exists') {
           throw new HttpsError('already-exists', 'An Auth account already exists for this address.');

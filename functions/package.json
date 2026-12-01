@@ -8,7 +8,11 @@
     "node": "22"
   },
   "scripts": {
-    "test": "node --test test/privilegedRoles.test.js"
+    "test": "node --test test/privilegedRoles.test.js",
+    "test:seed": "node --test test/emulatorSeed.test.js",
+    "seed": "node scripts/seed-emulator.js",
+    "seed:verify": "node scripts/seed-emulator.js --verify",
+    "emulators:seed": "cd .. && firebase emulators:exec --only auth,firestore --project a-sta-sad-dev 'npm --prefix functions run seed -- --project a-sta-sad-dev --bootstrap-uid fb05-admin-01 --hold'"
   },
   "dependencies": {
     "firebase-admin": "14.5.1",
