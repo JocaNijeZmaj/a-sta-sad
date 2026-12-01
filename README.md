@@ -107,13 +107,19 @@ npm exec --yes --package=firebase-tools -- firebase emulators:start --only auth,
    adb shell pm grant rs.astasad.app android.permission.ACCESS_LOCAL_NETWORK
    ```
 
-   This development permission is only declared in debug. The placeholder demo works without granting it. See [Android's local-network permission guide](https://developer.android.com/privacy-and-security/local-network-permission).
+   This development permission is only declared in debug. See [Android's local-network permission guide](https://developer.android.com/privacy-and-security/local-network-permission).
 
-The Login → Activities demo works without `google-services.json`. With the file present, the debug app uses the local emulators by default. To target the shared dev cloud explicitly, build debug with `./gradlew :app:assembleDebug -PastaFirebaseDevCloud=true` and install that APK. This flag only changes debug SDK routing. The demo screens still use placeholder content.
+Without `google-services.json`, the app builds and launches with a Firebase configuration message and keeps Activities, Forum, and Profile closed. With the file present, debug targets local emulators by default. The existing `-PastaFirebaseDevCloud=true` debug option explicitly targets the shared dev cloud. Leave it unset for local authentication tests.
 
-#### Authentication repository
+#### Test login and logout locally
 
-`FirebaseAuthRepository(context)` implements the shared auth contract in both build variants. It resolves the configured Firebase app on first use. With no Firebase client config, the existing demo still launches and repository calls report `CONFIGURATION_UNAVAILABLE`. Release has no emulator routing. Registration and profile provisioning are separate tasks.
+1. Start the Auth emulator and open **Authentication** in the local Emulator Suite UI at `http://127.0.0.1:4000/auth`. Select **Add user** and create a disposable email/password account using an `example.invalid` address and a password chosen for this run. Use the local emulator UI. No Firestore profile is needed.
+2. In Android Studio, select the **debug** build variant, run the `app` configuration on an Android emulator, and grant the local-network permission on API 37+ as described above.
+3. Enter the test email and a wrong password. Verify the app shows a credential error and stays on Login. Try the correct password and verify it opens Activities.
+4. Force-stop and relaunch the app without clearing data. Verify the persisted session reopens the signed-in area without entering credentials again.
+5. Open **Profil** and tap **Odjavi se**. Verify Login returns and Back cannot reopen a protected tab. Delete the disposable user from the local emulator UI when finished.
+
+`FirebaseAuthRepository(context)` resolves the configured app on first use. Release has no emulator routing. Registration, password reset UI, profile provisioning, and role-based routing are separate tasks.
 
 To run the opt-in auth integration test, start the Auth emulator, select an Android emulator, and use the debug client config and default emulator routing. On API 37 or later, install the debug app and grant local-network access as shown above before running:
 

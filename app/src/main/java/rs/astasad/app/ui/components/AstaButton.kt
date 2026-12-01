@@ -35,7 +35,7 @@ fun AstaButton(
 private fun AstaButtonPreview() {
     AstaTheme {
         Column(verticalArrangement = Arrangement.spacedBy(AstaDimens.textSpacing)) {
-            AstaButton(stringResource(R.string.login_continue_demo), onClick = {})
+            AstaButton(stringResource(R.string.auth_sign_in), onClick = {})
             AstaButton(stringResource(R.string.add_user_submit), onClick = {}, enabled = false)
         }
     }

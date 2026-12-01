@@ -1,7 +1,24 @@
 <resources>
     <string name="app_name">A šta sad?</string>
-    <string name="login_placeholder">Prijava će biti dostupna kasnije. Za sada možeš da istražiš aplikaciju u demo režimu.</string>
-    <string name="login_continue_demo">Otvori demo</string>
+    <string name="auth_sign_in">Prijavi se</string>
+    <string name="auth_signing_in">Prijava je u toku…</string>
+    <string name="auth_sign_in_description">Prijavi se da bi pristupio aktivnostima, pitanjima i profilu.</string>
+    <string name="auth_email">Imejl adresa</string>
+    <string name="auth_password">Lozinka</string>
+    <string name="auth_email_required">Unesi imejl adresu.</string>
+    <string name="auth_password_required">Unesi lozinku.</string>
+    <string name="auth_error_email">Unesi ispravnu imejl adresu.</string>
+    <string name="auth_error_credentials">Imejl adresa ili lozinka nisu ispravne.</string>
+    <string name="auth_error_network">Nema veze sa servisom za prijavu. Proveri vezu pa pokušaj ponovo.</string>
+    <string name="auth_error_rate_limit">Previše pokušaja. Sačekaj malo pa pokušaj ponovo.</string>
+    <string name="auth_error_configuration">Firebase konfiguracija nedostaje ili prijava nije podešena za ovu verziju aplikacije.</string>
+    <string name="auth_error_timeout">Servis za prijavu ne odgovara. Pokušaj ponovo.</string>
+    <string name="auth_error_unexpected">Došlo je do greške pri proveri naloga. Pokušaj ponovo.</string>
+    <string name="auth_checking_session">Provera prijave…</string>
+    <string name="auth_session_unavailable">Prijava trenutno nije dostupna.</string>
+    <string name="auth_retry">Pokušaj ponovo</string>
+    <string name="auth_sign_out">Odjavi se</string>
+    <string name="auth_signing_out">Odjava je u toku…</string>
     <string name="nav_activities">Aktivnosti</string>
     <string name="nav_forum">Pitanja</string>
     <string name="nav_profile">Profil</string>
