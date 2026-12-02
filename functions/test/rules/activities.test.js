@@ -202,6 +202,23 @@ test('FB-12 activity permissions in an isolated project', async (suite) => {
     await assertFails(setDoc(ref(admin, 'bad-create'), incomplete));
   });
 
+  await suite.test('FB-13 enrollment and activity-counter writes are blocked for client SDKs', async () => {
+    const enrollmentId = `v1.${Buffer.from('own-published').toString('base64url')}.${Buffer.from('student').toString('base64url')}`;
+    const enrollmentRef = (db) => doc(db, 'enrollments', enrollmentId);
+    await assertFails(setDoc(enrollmentRef(student), {
+      activityId: 'own-published', studentId: 'student', status: 'ACTIVE',
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await env.withSecurityRulesDisabled((context) => setDoc(enrollmentRef(context.firestore()), {
+      activityId: 'own-published', studentId: 'student', status: 'ACTIVE', ...audit,
+    }));
+    for (const db of [student, highschool, professor, admin]) {
+      await assertFails(updateDoc(enrollmentRef(db), { status: 'CANCELLED', updatedAt: serverTimestamp() }));
+      await assertFails(deleteDoc(enrollmentRef(db)));
+      await assertFails(change(db, 'own-published', { reservedSeatCount: 1 }));
+    }
+  });
+
   await suite.test('edits protect ownership, counters, timestamps, and terminal states', async () => {
     const target = 'other-cancelled';
     await env.withSecurityRulesDisabled((context) => updateDoc(ref(context.firestore(), target), {

@@ -1,0 +1,311 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { FieldValue, Timestamp } from 'firebase-admin/firestore';
+import { fixtures } from '../scripts/emulator-fixtures.js';
+import { enrollmentOperations } from '../src/enrollments.js';
+import { pairId } from '../src/pairId.js';
+
+const stamp = (offset = 0) => new Timestamp(1_796_688_000 + offset, 0);
+const audit = { createdAt: stamp(-10), updatedAt: stamp(-10) };
+const profile = (role, extra = {}) => ({
+  displayName: 'Fictional participant', email: 'student@example.invalid', role, status: 'ACTIVE', ...audit, ...extra,
+});
+const activity = (extra = {}) => ({
+  status: 'PUBLISHED', startsAt: stamp(10), endsAt: stamp(20), capacity: 1, reservedSeatCount: 0, ...audit, ...extra,
+});
+const request = { activityId: 'example' };
+const enrollmentPath = (uid = 'student') => `enrollments/${pairId(request.activityId, uid)}`;
+const activityPath = 'activities/example';
+const revision = (timestamp) => ({ seconds: timestamp.seconds, nanoseconds: timestamp.nanoseconds });
+const enrollments = () => new Map([
+  ['users/student', profile('STUDENT')], ['users/highschool', profile('HIGHSCHOOL_STUDENT')],
+  [activityPath, activity()],
+]);
+
+// An optimistic test store. Conflicting reads rerun the real transaction callback with fresh snapshots.
+function setup(documents = enrollments()) {
+  const versions = new Map();
+  let nextVersion = 0;
+  let currentTime = stamp();
+  let onCommit;
+  let retries = 0;
+  const replace = (path, data) => {
+    documents.set(path, data);
+    versions.set(path, ++nextVersion);
+  };
+  const ref = (path) => ({ path });
+  const db = {
+    collection: (name) => ({ doc: (id) => ref(`${name}/${id}`) }),
+    async runTransaction(callback) {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const reads = new Map();
+        const writes = [];
+        const get = async ({ path }) => {
+          assert.equal(writes.length, 0, 'Firestore reads must precede writes.');
+          reads.set(path, versions.get(path));
+          const data = documents.get(path);
+          return { exists: data !== undefined, data: () => data };
+        };
+        const result = await callback({
+          get,
+          getAll: (...refs) => Promise.all(refs.map(get)),
+          create: ({ path }, data) => writes.push({ path, data, create: true }),
+          update: ({ path }, data) => writes.push({ path, data, create: false }),
+        });
+        if (onCommit) {
+          const hook = onCommit;
+          onCommit = undefined;
+          hook();
+        }
+        if ([...reads].some(([path, version]) => versions.get(path) !== version)) {
+          retries++;
+          continue;
+        }
+        const committedAt = new Timestamp(currentTime.seconds, nextVersion + 1000);
+        for (const { path, data, create } of writes) {
+          assert.equal(documents.has(path), !create);
+          const next = { ...documents.get(path) };
+          for (const [key, value] of Object.entries(data)) {
+            if (value?.isEqual?.(FieldValue.delete())) delete next[key];
+            else next[key] = value?.isEqual?.(FieldValue.serverTimestamp()) ? committedAt : value;
+          }
+          replace(path, next);
+        }
+        return result;
+      }
+      throw new Error('Unexpected retry exhaustion');
+    },
+  };
+  return {
+    ...enrollmentOperations(db, { now: () => currentTime }),
+    documents,
+    replace,
+    time: (value) => { currentTime = value; },
+    beforeCommit: (hook) => { onCommit = hook; },
+    retries: () => retries,
+    seats: () => documents.get(activityPath).reservedSeatCount,
+    enrollment: (uid) => documents.get(enrollmentPath(uid)),
+    cancelData(uid = 'student', reason = '  Promena rasporeda.  ') {
+      return { ...request, reason, revision: revision(documents.get(enrollmentPath(uid)).updatedAt) };
+    },
+    completeData(uid = 'student', note = 'Razgovor sa timom.') {
+      return { ...request, note, revision: revision(documents.get(enrollmentPath(uid)).updatedAt) };
+    },
+  };
+}
+
+const rejects = (promise, code, details) =>
+  assert.rejects(promise, details === undefined ? { code } : { code, details });
+
+test('both eligible roles enroll under their canonical Auth UID without altering unrelated activity fields', async () => {
+  for (const uid of ['student', 'highschool']) {
+    const db = setup();
+    const before = db.documents.get(activityPath);
+    const result = await db.enroll(uid, request);
+    assert.deepEqual(result, {
+      enrollmentId: pairId('example', uid), activityId: 'example', status: 'ACTIVE', changed: true,
+    });
+    const row = db.enrollment(uid);
+    assert.equal(row.studentId, uid);
+    assert.equal(row.status, 'ACTIVE');
+    assert.ok(row.createdAt.isEqual(row.updatedAt));
+    assert.deepEqual(db.documents.get(activityPath), { ...before, reservedSeatCount: 1, updatedAt: row.updatedAt });
+    await rejects(db.enroll(uid, request), 'already-exists', 'ALREADY_ENROLLED');
+    await rejects(db.enroll(uid === 'student' ? 'highschool' : 'student', request), 'resource-exhausted', 'ACTIVITY_FULL');
+    assert.equal(db.seats(), 1);
+  }
+});
+
+test('same-user concurrent enrollment creates exactly one document and distinct callers cannot take the last seat twice', async () => {
+  const duplicate = setup();
+  const same = await Promise.allSettled([duplicate.enroll('student', request), duplicate.enroll('student', request)]);
+  assert.equal(same.filter(({ status }) => status === 'fulfilled').length, 1);
+  assert.equal(same.find(({ status }) => status === 'rejected').reason.details, 'ALREADY_ENROLLED');
+  assert.equal(duplicate.seats(), 1);
+  const db = setup();
+  const attempts = await Promise.allSettled([db.enroll('student', request), db.enroll('highschool', request)]);
+  assert.equal(attempts.filter(({ status }) => status === 'fulfilled').length, 1);
+  assert.equal(attempts.find(({ status }) => status === 'rejected').reason.details, 'ACTIVITY_FULL');
+  assert.equal(db.seats(), 1);
+  assert.equal([...db.documents.keys()].filter((path) => path.startsWith('enrollments/')).length, 1);
+  assert.equal(db.retries(), 1);
+});
+
+test('cancellation requires a reason and concurrent or repeated cancellation decrements exactly once', async () => {
+  const db = setup();
+  await db.enroll('student', request);
+  const original = db.enrollment();
+  await rejects(db.cancel('student', db.cancelData('student', '  ')), 'invalid-argument', 'INVALID_NOTE');
+  await rejects(db.cancel('highschool', db.cancelData()), 'not-found', 'ENROLLMENT_MISSING');
+  const data = db.cancelData();
+  const responses = await Promise.all([db.cancel('student', data), db.cancel('student', data)]);
+  assert.deepEqual(responses.map(({ changed }) => changed).sort(), [false, true]);
+  const cancelled = db.enrollment();
+  const parent = db.documents.get(activityPath);
+  assert.equal(cancelled.status, 'CANCELLED');
+  assert.equal(cancelled.cancellationReason, 'Promena rasporeda.');
+  assert.ok(cancelled.createdAt.isEqual(original.createdAt));
+  assert.equal(db.seats(), 0);
+  assert.equal((await db.cancel('student', { ...data, reason: 'Another reason' })).changed, false);
+  assert.equal(db.enrollment(), cancelled);
+  assert.equal(db.documents.get(activityPath), parent);
+});
+
+test('reactivation reuses creation timestamp and a delayed cancellation cannot release its seat', async () => {
+  const db = setup();
+  await db.enroll('student', request);
+  const original = db.enrollment();
+  const cancelledRequest = db.cancelData();
+  await db.cancel('student', cancelledRequest);
+  await db.enroll('student', request);
+  assert.equal(db.enrollment().status, 'ACTIVE');
+  assert.equal(db.enrollment().cancellationReason, undefined);
+  assert.ok(db.enrollment().createdAt.isEqual(original.createdAt));
+  assert.equal(db.seats(), 1);
+  await rejects(db.cancel('student', cancelledRequest), 'failed-precondition', 'STALE_ENROLLMENT');
+  assert.equal(db.seats(), 1);
+});
+
+test('completion requires an active enrollment, note, published activity and end boundary, and retains capacity', async () => {
+  const db = setup();
+  await db.enroll('student', request);
+  const data = db.completeData();
+  const parent = db.documents.get(activityPath);
+  db.time(stamp(19));
+  await rejects(db.complete('student', data), 'failed-precondition', 'ACTIVITY_ONGOING');
+  db.time(stamp(20));
+  await rejects(db.complete('student', { ...data, note: '' }), 'invalid-argument', 'INVALID_NOTE');
+  db.replace(activityPath, { ...parent, status: 'CANCELLED' });
+  await rejects(db.complete('student', data), 'failed-precondition', 'ACTIVITY_UNPUBLISHED');
+  db.replace(activityPath, parent);
+  const original = db.enrollment();
+  assert.equal((await db.complete('student', data)).status, 'COMPLETED');
+  const completed = db.enrollment();
+  assert.ok(completed.createdAt.isEqual(original.createdAt));
+  assert.equal(completed.completionNote, data.note);
+  assert.equal(db.seats(), 1);
+  assert.equal(db.documents.get(activityPath), parent);
+  assert.equal((await db.complete('student', data)).changed, false);
+  assert.equal(db.enrollment(), completed);
+  await rejects(db.cancel('student', db.cancelData()), 'failed-precondition', 'ENROLLMENT_CLOSED');
+  await rejects(db.enroll('student', request), 'failed-precondition', 'ENROLLMENT_CLOSED');
+});
+
+test('authorization fails closed for missing, banned, malformed or unsubscribed roles and spoofed payloads', async () => {
+  const db = setup();
+  db.replace('users/admin', profile('ADMIN'));
+  db.replace('users/professor', profile('PROFESSOR'));
+  db.replace('users/banned', profile('HIGHSCHOOL_STUDENT', { status: 'BANNED' }));
+  db.replace('users/invalid', profile('STUDENT', { updatedAt: null }));
+  db.replace('users/unknown-assignment', profile('STUDENT', { schoolId: 'missing' }));
+  db.replace('users/unknown-program', profile('STUDENT', { programId: 'missing' }));
+  await rejects(db.enroll(null, request), 'unauthenticated');
+  for (const uid of ['admin', 'professor', 'banned', 'invalid', 'missing', 'unknown-assignment', 'unknown-program']) {
+    await rejects(db.enroll(uid, request), 'permission-denied');
+  }
+  for (const extra of [{ uid: 'other' }, { studentId: 'other' }, { role: 'STUDENT' }, { reservedSeatCount: 0 }]) {
+    await rejects(db.enroll('student', { ...request, ...extra }), 'invalid-argument');
+  }
+  await rejects(db.enroll('student', { activityId: 'example/../../wrong' }), 'invalid-argument');
+  assert.equal(db.seats(), 0);
+});
+
+test('enrollment closes at start, rejects unpublished events, and cancellation can still release a retained seat', async () => {
+  const db = setup();
+  for (const status of ['CANCELLED', 'REMOVED']) {
+    db.replace(activityPath, activity({ status }));
+    await rejects(db.enroll('student', request), 'failed-precondition', 'ACTIVITY_UNPUBLISHED');
+  }
+  db.replace(activityPath, activity());
+  await db.enroll('student', request);
+  const cancellation = db.cancelData();
+  db.time(stamp(20));
+  db.replace(activityPath, { ...db.documents.get(activityPath), status: 'REMOVED' });
+  await db.cancel('student', cancellation);
+  assert.equal(db.seats(), 0);
+  db.replace(activityPath, activity());
+  for (const time of [stamp(10), stamp(20)]) {
+    db.time(time);
+    await rejects(db.enroll('student', request), 'failed-precondition', 'ACTIVITY_STARTED');
+  }
+});
+
+test('transaction retries revalidate concurrent activity, eligibility and clock changes', async () => {
+  for (const [patch, details] of [
+    [{ status: 'CANCELLED' }, 'ACTIVITY_UNPUBLISHED'],
+    [{ capacity: 1 }, 'ACTIVITY_FULL'],
+  ]) {
+    const db = setup();
+    const hasOneSeat = activity({ capacity: 2, reservedSeatCount: 1 });
+    db.replace(activityPath, hasOneSeat);
+    db.beforeCommit(() => db.replace(activityPath, { ...hasOneSeat, ...patch }));
+    await rejects(db.enroll('student', request), details === 'ACTIVITY_FULL' ? 'resource-exhausted' : 'failed-precondition', details);
+    assert.equal(db.enrollment(), undefined);
+    assert.equal(db.seats(), 1);
+  }
+  const clock = setup();
+  clock.beforeCommit(() => {
+    clock.replace(activityPath, activity({ capacity: 2 }));
+    clock.time(stamp(10));
+  });
+  await rejects(clock.enroll('student', request), 'failed-precondition', 'ACTIVITY_STARTED');
+  const banned = setup();
+  banned.beforeCommit(() => banned.replace('users/student', profile('STUDENT', { status: 'BANNED' })));
+  await rejects(banned.enroll('student', request), 'permission-denied');
+});
+
+test('malformed counters and stored identity mismatch fail without repair writes', async () => {
+  const db = setup();
+  for (const reservedSeatCount of [undefined, -1, 1.5, 2]) {
+    db.replace(activityPath, activity({ reservedSeatCount }));
+    await rejects(db.enroll('student', request), 'failed-precondition', 'INVALID_ACTIVITY');
+  }
+  db.replace(activityPath, activity({ reservedSeatCount: 1 }));
+  db.replace(enrollmentPath(), { ...audit, ...request, studentId: 'someone-else', status: 'ACTIVE' });
+  await rejects(db.cancel('student', db.cancelData()), 'failed-precondition', 'INVALID_ENROLLMENT');
+  assert.equal(db.seats(), 1);
+  assert.equal(db.enrollment().studentId, 'someone-else');
+  db.replace(activityPath, activity());
+  db.replace(enrollmentPath(), { ...audit, ...request, studentId: 'student', status: 'ACTIVE' });
+  await rejects(db.cancel('student', db.cancelData()), 'failed-precondition', 'INVALID_ENROLLMENT');
+  assert.equal(db.seats(), 0);
+});
+
+test('Firestore retry exhaustion reports an actionable conflict', async () => {
+  const db = {
+    collection: () => ({ doc: () => ({}) }),
+    async runTransaction() { throw Object.assign(new Error('Contention'), { code: 10 }); },
+  };
+  await rejects(enrollmentOperations(db).enroll('student', request), 'aborted', 'TRANSACTION_CONFLICT');
+});
+
+test('FB-05 seed uses the same UTF-8 IDs, counters and active/cancelled/completed records', async () => {
+  const seed = fixtures();
+  const enrollments = seed.content.filter(({ path }) => path.startsWith('enrollments/'));
+  assert.equal(enrollments.length, 45);
+  assert.equal(pairId('š•kola', 'U.☀️'), 'v1.xaHigKJrb2xh.VS7imIDvuI8');
+  assert.throws(() => pairId('a'.repeat(1200), 'b'), { code: 'invalid-argument' });
+  assert.throws(() => pairId('\ud800', 'b'), { code: 'invalid-argument' });
+  const docs = new Map([...seed.catalog, ...seed.content].map(({ path, fields }) => [path, fields]));
+  for (const { uid, ...user } of seed.users) docs.set(`users/${uid}`, { ...user, ...audit, status: 'ACTIVE' });
+  for (const { path, fields } of enrollments) {
+    assert.equal(path, `enrollments/${pairId(fields.activityId, fields.studentId)}`);
+    assert.ok(docs.has(`users/${fields.studentId}`));
+  }
+  for (const [path, fields] of docs) {
+    if (!path.startsWith('activities/')) continue;
+    const id = path.split('/')[1];
+    assert.equal(fields.reservedSeatCount, enrollments.filter(
+      ({ fields }) => fields.activityId === id && fields.status !== 'CANCELLED'
+    ).length);
+  }
+  const db = setup(docs);
+  const row = enrollments.find(({ fields }) => fields.status === 'CANCELLED' &&
+    fields.activityId === 'fb05-activity-04');
+  const { studentId, activityId, createdAt } = row.fields;
+  db.time(Timestamp.fromDate(new Date('2026-12-08T00:00:00Z')));
+  await db.enroll(studentId, { activityId });
+  assert.ok(docs.get(row.path).createdAt.isEqual(createdAt));
+  assert.equal(docs.get(row.path).status, 'ACTIVE');
+  assert.equal(docs.get(`activities/${activityId}`).reservedSeatCount, 6);
+});

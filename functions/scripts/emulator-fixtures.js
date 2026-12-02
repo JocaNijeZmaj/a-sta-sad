@@ -1,4 +1,5 @@
 import { Timestamp } from 'firebase-admin/firestore';
+import { pairId } from '../src/pairId.js';
 
 export const firstAdminUid = 'fb05-admin-01';
 export const seedMarkerPath = '_internal/fb05Seed';
@@ -9,8 +10,6 @@ const createdAt = at(-75);
 const audit = { createdAt, updatedAt: createdAt };
 
 const id = (kind, index) => `fb05-${kind}-${String(index + 1).padStart(2, '0')}`;
-const pairId = (parent, uid) =>
-  `v1.${Buffer.from(parent).toString('base64url')}.${Buffer.from(uid).toString('base64url')}`;
 const row = (collection, documentId, fields) => ({ path: `${collection}/${documentId}`, fields });
 
 export function fixtures() {

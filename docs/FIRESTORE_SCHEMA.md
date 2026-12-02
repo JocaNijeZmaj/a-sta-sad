@@ -37,7 +37,7 @@ Firestore `activities.cost` maps to Kotlin `costMinorUnits: Long` and holds RSD 
 | --- | --- |
 | `users` | `ACTIVE` ↔ `BANNED` through a trusted admin action. Role and school reassignment also require trusted admin authorization. |
 | `activities` | `PUBLISHED` → `CANCELLED` or `REMOVED`, and `CANCELLED` → `REMOVED`, by an admin or a professor assigned to that school. `REMOVED` is terminal. Past events are determined by `endsAt`. |
-| `enrollments` | `ACTIVE` → `CANCELLED` or `COMPLETED`. Self-cancellation requires a reason. Self-completion requires a note, server time at or after `endsAt`, and an event that remains `PUBLISHED`. Authorized roster removal cancels an active record. `CANCELLED` → `ACTIVE` requires an eligible participant, a published activity before `startsAt`, and an available seat. `COMPLETED` is terminal. |
+| `enrollments` | `ACTIVE` → `CANCELLED` or `COMPLETED`. Self-cancellation requires a reason. Self-completion requires a note, server time at or after `endsAt`, and an event that remains `PUBLISHED`. Authorized roster removal cancels an active record. Initial enrollment and `CANCELLED` → `ACTIVE` require an eligible participant, a published activity before `startsAt`, and an available seat. `COMPLETED` is terminal. |
 | `questions`, `answers` | `PUBLISHED` → `HIDDEN` for admin moderation. Author deletion of an answer also uses `HIDDEN` to preserve references. Restoration is outside the MVP contract. |
 | `reports` | `OPEN` → `RESOLVED` or `DISMISSED`, by an admin. Both are terminal. |
 
@@ -71,6 +71,10 @@ All active roles may read the authorized catalog, published activities, and visi
 | Maintain references and status | Validate referenced documents and scope in trusted operations. Coordinate catalog deletion with reference creation to prevent dangling references. Keep soft-removed activity and forum documents for historical references. Privileged status changes must validate the recorded state and the authenticated actor. |
 
 The three counters are nonnegative backend-owned integers. Future client-facing write rules must reject direct edits to them. Updating records and counters together avoids capacity races and count drift. Repository interfaces describe operations and do not implement these checks.
+
+## FB-13 enrollment transactions
+
+The local enrollment callables atomically update the canonical enrollment and its parent activity when seats change. The verified Auth UID owns every self-service operation. The current policy admits both active student roles. Firestore still denies direct enrollment reads and writes. See the [callable contracts, lifecycle decisions, and isolated emulator tests](ENROLLMENT_TRANSACTIONS.md).
 
 ## FB-09 client permissions
 

@@ -1,17 +1,20 @@
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { localAdminSdk } from './adminSdk.js';
+import { enrollmentOperations } from './enrollments.js';
 import { privilegedAccounts } from './privilegedAccounts.js';
 
-function localAccounts() {
+function emulatorSdk() {
   if (process.env.FUNCTIONS_EMULATOR !== 'true') {
     throw new HttpsError('failed-precondition', 'This backend is available only in the local Functions emulator.');
   }
   try {
-    return privilegedAccounts(localAdminSdk(process.env.GCLOUD_PROJECT));
+    return localAdminSdk(process.env.GCLOUD_PROJECT);
   } catch {
     throw new HttpsError('failed-precondition', 'Both local Firebase emulators must be configured.');
   }
 }
+
+const localAccounts = () => privilegedAccounts(emulatorSdk());
 
 export const createPrivilegedAccount = onCall((request) =>
   localAccounts().createPrivilegedAccount(request.auth?.uid, request.data));
@@ -27,3 +30,12 @@ export const getManagedAccountState = onCall((request) =>
 
 export const changeManagedAccountStatus = onCall((request) =>
   localAccounts().changeManagedAccountStatus(request.auth?.uid, request.data));
+
+export const enrollInActivity = onCall((request) =>
+  enrollmentOperations(emulatorSdk().db).enroll(request.auth?.uid, request.data));
+
+export const cancelEnrollment = onCall((request) =>
+  enrollmentOperations(emulatorSdk().db).cancel(request.auth?.uid, request.data));
+
+export const completeEnrollment = onCall((request) =>
+  enrollmentOperations(emulatorSdk().db).complete(request.auth?.uid, request.data));

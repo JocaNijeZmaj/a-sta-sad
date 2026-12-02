@@ -6,7 +6,7 @@ import { bootstrapMarkerPath, privilegedAccounts } from '../src/privilegedAccoun
 import { firstAdminUid, fixtures, seedMarkerPath } from './emulator-fixtures.js';
 
 const seedVersion = 1;
-const seedProjects = new Set(['a-sta-sad-dev', 'demo-asta-sad-fb05']);
+const seedProjects = new Set(['a-sta-sad-dev', 'demo-asta-sad-fb05', 'demo-asta-sad-fb13']);
 
 function seedContext(projectId, password) {
   if (!seedProjects.has(projectId)) throw new Error('Select an FB-05 emulator project ID.');

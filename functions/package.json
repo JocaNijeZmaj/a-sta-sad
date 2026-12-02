@@ -9,6 +9,8 @@
   },
   "scripts": {
     "test": "node --test test/privilegedRoles.test.js",
+    "test:enrollments": "node --test test/enrollments.test.js",
+    "test:enrollments:emulator": "node --test test/enrollmentsEmulator.test.js",
     "test:seed": "node --test test/emulatorSeed.test.js",
     "test:activities": "node --test test/activitySeed.test.js",
     "seed": "node scripts/seed-emulator.js",

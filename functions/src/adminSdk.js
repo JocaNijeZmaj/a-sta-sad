@@ -2,7 +2,7 @@ import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
 
-const localProjects = new Set(['a-sta-sad-dev', 'demo-asta-sad-fb07', 'demo-asta-sad-fb05']);
+const localProjects = new Set(['a-sta-sad-dev', 'demo-asta-sad-fb07', 'demo-asta-sad-fb05', 'demo-asta-sad-fb13']);
 
 export function localAdminSdk(projectId) {
   if (!localProjects.has(projectId)) {
