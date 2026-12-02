@@ -33,7 +33,7 @@ internal fun PromoActivity.toActivityForm() = ActivityCreateForm(
     location = location, capacity = capacity.toString(), cost = BigDecimal.valueOf(costMinorUnits, 2).toPlainString().replace('.', ',')
 )
 
-private fun formatActivityFormTime(value: Instant): String = dateFormat.format(value.atZone(eventZone))
+internal fun formatActivityFormTime(value: Instant): String = dateFormat.format(value.atZone(eventZone))
 
 internal fun ActivityCreateForm.validatedDetails(
     errors: MutableMap<ActivityCreateField, Int>,
@@ -69,7 +69,7 @@ private val dateFormat = DateTimeFormatter.ofPattern("dd.MM.uuuu. HH:mm", Locale
 private val eventZone = ZoneId.of("Europe/Belgrade")
 private val costFormat = Regex("[0-9]+(?:[,.][0-9]{1,2})?")
 
-private fun parseActivityTime(input: String): Instant? {
+internal fun parseActivityTime(input: String): Instant? {
     val local = try {
         LocalDateTime.parse(input.trim(), dateFormat)
     } catch (_: DateTimeParseException) {

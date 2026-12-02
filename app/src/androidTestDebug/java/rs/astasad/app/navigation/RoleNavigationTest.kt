@@ -35,8 +35,12 @@ import rs.astasad.app.data.demo.DemoData
 import rs.astasad.app.data.demo.FakeActivityRepository
 import rs.astasad.app.data.demo.FakeEnrollmentRepository
 import rs.astasad.app.data.demo.FakeSchoolRepository
+import rs.astasad.app.data.demo.FakeQuestionRepository
 import rs.astasad.app.data.model.AccountStatus
 import rs.astasad.app.data.model.ActivityStatus
+import rs.astasad.app.data.model.ActivityTimeSlot
+import rs.astasad.app.data.model.ForumContentStatus
+import rs.astasad.app.data.model.Question
 import rs.astasad.app.data.model.Enrollment
 import rs.astasad.app.data.model.EnrollmentStatus
 import rs.astasad.app.data.model.PromoActivity
@@ -53,6 +57,10 @@ import rs.astasad.app.data.repository.EnrollmentRepository
 import rs.astasad.app.data.repository.EnrollmentCursor
 import rs.astasad.app.data.repository.EnrollmentPage
 import rs.astasad.app.data.repository.RosterPage
+import rs.astasad.app.data.repository.QuestionCursor
+import rs.astasad.app.data.repository.QuestionDetails
+import rs.astasad.app.data.repository.QuestionPage
+import rs.astasad.app.data.repository.QuestionRepository
 import rs.astasad.app.data.repository.AdminUserAction
 import rs.astasad.app.data.repository.AdminUserPage
 import rs.astasad.app.data.repository.AdminUserRepository
@@ -61,6 +69,8 @@ import rs.astasad.app.data.repository.ManagedUserEdit
 import rs.astasad.app.data.repository.ProfileObservation
 import rs.astasad.app.data.repository.SessionProfileRepository
 import rs.astasad.app.features.auth.AuthViewModel
+import rs.astasad.app.features.forum.ForumViewModel
+import rs.astasad.app.ui.components.activitySchedule
 import rs.astasad.app.features.auth.ProfileSessionViewModel
 import rs.astasad.app.features.activities.ActivityCreateViewModel
 import rs.astasad.app.features.activities.ActivityEditViewModel
@@ -126,6 +136,14 @@ class RoleNavigationTest {
             waitFor(R.string.nav_activities)
             node(R.string.nav_forum).performClick()
             waitFor(R.string.forum_title)
+            if (role == UserRole.HIGHSCHOOL_STUDENT) {
+                node(R.string.forum_create).performClick()
+                waitFor(R.string.forum_question_title)
+                compose.onNodeWithContentDescription(text(R.string.nav_back)).performClick()
+                waitFor(R.string.forum_title)
+            } else {
+                node(R.string.forum_create).assertDoesNotExist()
+            }
             node(R.string.nav_profile).performClick()
             waitFor(R.string.profile_title)
             node(R.string.auth_sign_out).performClick()
@@ -182,6 +200,60 @@ class RoleNavigationTest {
         waitFor(R.string.auth_sign_in)
         node(R.string.activity_detail_title).assertDoesNotExist()
         node(R.string.nav_activities).assertDoesNotExist()
+    }
+
+    @Test
+    fun studentDetailsShowSeparateTermsAndSharedEnrollment() {
+        val profile = setProfile(UserRole.STUDENT)
+        auth.uid.value = profile.id
+        val original = DemoData.publishedActivities.first()
+        val first = ActivityTimeSlot("first", original.startsAt, original.endsAt)
+        val second = ActivityTimeSlot("second", first.endsAt.plusSeconds(3600), first.endsAt.plusSeconds(7200))
+        val activity = original.copy(timeSlots = listOf(first, second), endsAt = second.endsAt)
+        editedActivities[activity.id] = activity
+        render()
+        waitFor(R.string.student_dashboard_title)
+        node(R.string.nav_activities).performClick()
+        openActivity(activity)
+
+        node(R.string.activity_slots_title).assertExists()
+        for (term in activity.timeSlots) {
+            val label = activitySchedule(term.startsAt, term.endsAt)
+            scrollTo(label)
+            compose.onNodeWithText(label).assertIsDisplayed()
+        }
+        scrollTo(text(R.string.activity_slots_shared))
+        node(R.string.activity_slots_shared).assertIsDisplayed()
+        node(R.string.activity_slots_edit).assertDoesNotExist()
+    }
+
+    @Test
+    fun highSchoolQuestionPublicationReturnsToARefreshedForum() {
+        val profile = setProfile(UserRole.HIGHSCHOOL_STUDENT)
+        auth.uid.value = profile.id
+        val demo = FakeQuestionRepository()
+        var published: Question? = null
+        val questions = object : QuestionRepository by demo {
+            override suspend fun listQuestionPage(tag: String?, schoolId: String?, after: QuestionCursor?): QuestionPage =
+                demo.listQuestionPage(tag, schoolId, after).let { it.copy(questions = listOfNotNull(published) + it.questions) }
+
+            override suspend fun createQuestion(details: QuestionDetails): Question = Question(
+                "new-question", profile.id, details.title, details.body, ForumContentStatus.PUBLISHED,
+                Instant.EPOCH, Instant.EPOCH, details.schoolId, details.tags
+            ).also { published = it }
+        }
+        render(questions)
+        waitFor(R.string.high_school_dashboard_title)
+        node(R.string.nav_forum).performClick()
+        node(R.string.forum_create).performClick()
+        waitFor(R.string.forum_question_title)
+        enter(R.string.forum_question_title, "Kada je sledeći obilazak?")
+        enter(R.string.forum_question_body, "Zanima me kako mogu da posetim školu.")
+        scrollTo(text(R.string.forum_publish))
+        node(R.string.forum_publish).performClick()
+        waitFor(R.string.forum_published)
+        scrollTo("Kada je sledeći obilazak?")
+        compose.onNodeWithText("Kada je sledeći obilazak?").assertIsDisplayed()
     }
 
     @Test
@@ -388,7 +460,7 @@ class RoleNavigationTest {
         node(R.string.roster_title).assertDoesNotExist()
     }
 
-    private fun render() {
+    private fun render(questions: QuestionRepository = FakeQuestionRepository()) {
         compose.runOnUiThread {
             authViewModel = AuthViewModel(auth)
             profileViewModel = ProfileSessionViewModel(authViewModel.session, profiles)
@@ -452,6 +524,7 @@ class RoleNavigationTest {
                     createActivityForm = { viewer -> ActivityCreateViewModel(viewer, activities, schools) },
                     editActivityForm = { id, viewer -> ActivityEditViewModel(id, viewer, activities, schools) },
                     manageActivities = { viewer, status -> ActivityManagementViewModel(viewer, status, activities, schools) },
+                    createForum = { viewer -> ForumViewModel(viewer, questions, schools) },
                     adminUsers = AdminUserTools(FakeAdminUsers(), schools),
                     createMyEnrollments = { viewer ->
                         MyEnrollmentsViewModel(viewer, ownEnrollments(viewer), activities, schools)

@@ -19,6 +19,7 @@ import rs.astasad.app.data.model.ActivityStatus
 import rs.astasad.app.data.model.ActivityType
 import rs.astasad.app.data.model.PromoActivity
 import rs.astasad.app.data.model.knownReservations
+import rs.astasad.app.data.model.scheduledTerms
 import rs.astasad.app.ui.theme.AstaDimens
 
 @Composable
@@ -33,7 +34,7 @@ internal fun AstaActivityCard(activity: PromoActivity, schoolName: String?, onCl
             Text(activity.title, style = typography.titleMedium)
             Text(schoolName ?: stringResource(R.string.activity_school_unavailable), style = typography.bodyMedium)
             Text(stringResource(R.string.activity_card_metadata, type, status), style = typography.bodySmall, color = colors.onSurfaceVariant)
-            Text(activitySchedule(activity.startsAt, activity.endsAt), style = typography.bodyMedium)
+            Text(activityScheduleSummary(activity), style = typography.bodyMedium)
             Text(activity.location, style = typography.bodyMedium)
             Text(activity.description, style = typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
             activity.availableSeatsAt(Instant.now())?.let { seats ->
@@ -66,6 +67,14 @@ private val eventZone = ZoneId.of("Europe/Belgrade")
 private val eventLocale = Locale.forLanguageTag("sr-Latn-RS")
 private val dateAndTime = DateTimeFormatter.ofPattern("d. M. yyyy. 'u' HH:mm", eventLocale)
 private val timeOnly = DateTimeFormatter.ofPattern("HH:mm", eventLocale)
+
+@Composable
+internal fun activityScheduleSummary(activity: PromoActivity): String {
+    val terms = activity.scheduledTerms()
+    val first = terms.first()
+    val label = activitySchedule(first.startsAt, first.endsAt)
+    return if (terms.size > 1) stringResource(R.string.activity_slots_summary, label, terms.size) else label
+}
 
 internal fun activitySchedule(startsAt: Instant, endsAt: Instant): String {
     val start = startsAt.atZone(eventZone)

@@ -5,7 +5,8 @@
   "engines": { "node": "22" },
   "scripts": {
     "test": "node --test firestore.test.js",
-    "test:activities": "node --test activities.test.js"
+    "test:activities": "node --test activities.test.js",
+    "test:questions": "node --test questions.test.js"
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "5.0.0",

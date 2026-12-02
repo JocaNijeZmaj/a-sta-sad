@@ -12,6 +12,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import rs.astasad.app.data.repository.firebase.FirebaseActivityRepository
 import rs.astasad.app.data.repository.firebase.FirebaseAuthRepository
 import rs.astasad.app.data.repository.firebase.FirebaseAdminUserRepository
+import rs.astasad.app.data.repository.firebase.FirebaseQuestionRepository
 import rs.astasad.app.data.repository.firebase.FirebaseSchoolRepository
 import rs.astasad.app.data.repository.firebase.FirebaseEnrollmentRepository
 import rs.astasad.app.data.repository.firebase.FirestoreSessionProfileRepository
@@ -24,6 +25,7 @@ import rs.astasad.app.features.activities.MyEnrollmentsViewModel
 import rs.astasad.app.features.activities.ParticipantManagementViewModel
 import rs.astasad.app.features.activities.ActivityEditViewModel
 import rs.astasad.app.features.activities.ActivityManagementViewModel
+import rs.astasad.app.features.forum.ForumViewModel
 import rs.astasad.app.navigation.AstaNavHost
 import rs.astasad.app.navigation.AdminUserTools
 import rs.astasad.app.ui.theme.AstaTheme
@@ -72,6 +74,9 @@ class MainActivity : ComponentActivity() {
                     createActivityForm = { profile -> ActivityCreateViewModel(profile, activities, schools) },
                     editActivityForm = { id, profile -> ActivityEditViewModel(id, profile, activities, schools) },
                     manageActivities = { profile, status -> ActivityManagementViewModel(profile, status, activities, schools) },
+                    createForum = { profile ->
+                        ForumViewModel(profile, FirebaseQuestionRepository(applicationContext, profile.id), schools)
+                    },
                     adminUsers = adminUsers,
                     createRoster = { id, profile ->
                         ParticipantManagementViewModel(id, profile, activities, FirebaseEnrollmentRepository(applicationContext, profile.id))

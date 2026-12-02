@@ -12,6 +12,7 @@ import rs.astasad.app.data.model.ActivityStatus
 import rs.astasad.app.data.model.ActivityType
 import rs.astasad.app.data.model.UserProfile
 import rs.astasad.app.data.model.UserRole
+import rs.astasad.app.data.model.scheduledTerms
 import rs.astasad.app.data.repository.ActivityDetails
 import rs.astasad.app.data.repository.ActivityFailure
 import rs.astasad.app.data.repository.ActivityFailure.Reason
@@ -44,6 +45,24 @@ class ActivityDocumentsTest {
         assertEquals(4, activity.reservedSeatCount)
         assertNull(activity.visitCount)
         assertEquals(3, decodeActivity("id", fields + ("visitCount" to 3L)).visitCount)
+    }
+
+    @Test
+    fun mapsLegacyAndExplicitTermsAndRejectsContradictoryBounds() {
+        val legacy = decodeActivity("legacy", fields)
+        assertTrue(legacy.timeSlots.isEmpty())
+        assertEquals(listOf("legacy"), legacy.scheduledTerms().map { it.id })
+        val first = mapOf("id" to "first", "startsAt" to fields.getValue("startsAt"),
+            "endsAt" to start.plusSeconds(1800).firestoreActivityTime())
+        val second = mapOf("id" to "second", "startsAt" to start.plusSeconds(3600).firestoreActivityTime(),
+            "endsAt" to fields.getValue("endsAt"))
+        val explicit = decodeActivity("explicit", fields + ("timeSlots" to listOf(first, second)))
+        assertEquals(listOf("first", "second"), explicit.scheduledTerms().map { it.id })
+        assertEquals(legacy.reservedSeatCount, explicit.reservedSeatCount)
+        for (bad in listOf(emptyList(), listOf(first), listOf(second, first),
+            listOf(first, second + ("id" to "first")), listOf(first, second + ("startsAt" to first.getValue("startsAt"))))) {
+            assertFailure(Reason.MALFORMED_DOCUMENT) { decodeActivity("invalid", fields + ("timeSlots" to bad)) }
+        }
     }
 
     @Test

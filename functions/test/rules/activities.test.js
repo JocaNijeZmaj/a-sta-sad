@@ -241,4 +241,20 @@ test('FB-12 activity permissions in an isolated project', async (suite) => {
       await assertFails(setDoc(doc(admin, path), { forbidden: true }));
     }
   });
+
+  await suite.test('explicit schedules and their bounds cannot be forged through client writes', async () => {
+    const id = 'protected-schedule';
+    const schedule = [{ id: 'legacy', startsAt: afterDeadline, endsAt: at('2026-12-18T11:00:00Z') }];
+    await assertFails(create(admin, id, 'admin', { timeSlots: schedule }));
+    await assertSucceeds(create(professor, id, 'professor'));
+    await assertFails(change(admin, id, { timeSlots: schedule }));
+    await env.withSecurityRulesDisabled((context) => updateDoc(ref(context.firestore(), id), { timeSlots: schedule }));
+    assert.equal((await assertSucceeds(read(student, id))).get('timeSlots').length, 1);
+    await assertSucceeds(change(professor, id, { capacity: 13, title: 'Novi naslov' }));
+    for (const db of [admin, professor, student, highschool]) {
+      await assertFails(change(db, id, { endsAt: at('2026-12-18T13:00:00Z') }));
+      await assertFails(change(db, id, { timeSlots: deleteField() }));
+    }
+    await assertSucceeds(change(admin, id, { status: 'CANCELLED' }));
+  });
 });

@@ -35,12 +35,12 @@ function requestFor(uid, data, action) {
   return { id, activityId: data.activityId, note, revision: parseTimestamp(data.revision) };
 }
 
-function parseTimestamp(value) {
+export function parseTimestamp(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 2 ||
       !Object.hasOwn(value, 'seconds') || !Object.hasOwn(value, 'nanoseconds') ||
       !Number.isSafeInteger(value.seconds) || value.seconds < -62135596800 || value.seconds > 253402300799 ||
       !Number.isInteger(value.nanoseconds) || value.nanoseconds < 0 || value.nanoseconds >= 1_000_000_000) {
-    throw new HttpsError('invalid-argument', 'Invalid enrollment timestamp.');
+    throw new HttpsError('invalid-argument', 'Invalid timestamp.');
   }
   return new Timestamp(value.seconds, value.nanoseconds);
 }
@@ -76,7 +76,7 @@ async function requireActiveProfile(db, transaction, profile, roles, detail) {
 const requireParticipant = (db, transaction, profile, detail) =>
   requireActiveProfile(db, transaction, profile, participantRoles, detail);
 
-function requireScope(profile, activity) {
+export function requireScope(profile, activity) {
   if (profile.role === 'PROFESSOR' && (!activity || activity.schoolId !== profile.schoolId)) {
     throw new HttpsError('permission-denied', 'The activity is outside the assigned school.');
   }
@@ -159,12 +159,16 @@ function rosterRequest(uid, data, required, optional = []) {
   if (!isDocumentId(uid) || !isDocumentId(data.activityId)) throw new HttpsError('invalid-argument', 'Invalid document ID.');
 }
 
+export function authorizeActivityManager(db, transaction, profile, detail) {
+  return requireActiveProfile(db, transaction, profile, managerRoles, detail);
+}
+
 export function enrollmentOperations(db, { now = Timestamp.now } = {}) {
   const users = db.collection('users');
   const activities = db.collection('activities');
   const enrollments = db.collection('enrollments');
   const authorizeManager = (transaction, profile) =>
-    requireActiveProfile(db, transaction, profile, managerRoles, 'ROSTER_ACCESS');
+    authorizeActivityManager(db, transaction, profile, 'ROSTER_ACCESS');
 
   async function run(uid, data, action, managed = false) {
     let studentId = uid;

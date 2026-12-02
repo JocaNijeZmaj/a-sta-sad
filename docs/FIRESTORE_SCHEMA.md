@@ -1,6 +1,6 @@
 # Firestore schema
 
-This is the FB-04 storage and query contract for the nine top-level collections. It maps to the CORE-04 Kotlin models. FB-09 adds local client rules for users, schools, and programs. FB-12 adds rules for activities. The other collections still deny all client access. Index definitions grant no access.
+This is the FB-04 storage and query contract for the nine top-level collections. It maps to the CORE-04 Kotlin models. FB-09 adds local client rules for users, schools, and programs. FB-12 adds rules for activities. The question portion of FB-16 allows reading published questions and creating questions. The other collections still deny all client access. Index definitions grant no access.
 
 ## Field and timestamp conventions
 
@@ -22,14 +22,14 @@ This is the FB-04 storage and query contract for the nine top-level collections.
 | `users` / `UserProfile` | `displayName`, `email`, `role`, `status` (string); `createdAt`, `updatedAt` (timestamp) | `schoolId`, `programId`, `phone` (string) | Self-registration assigns `HIGHSCHOOL_STUDENT` on the server. Trusted provisioning chooses other roles. New approved accounts start `ACTIVE`. |
 | `schools` / `School` | `name`, `city`, `description` (string); `createdAt`, `updatedAt` (timestamp) | `website` (string) | No status or additional defaults. |
 | `programs` / `Program` | `schoolId`, `title`, `description` (string); `createdAt`, `updatedAt` (timestamp) | None | No status or additional defaults. |
-| `activities` / `PromoActivity` | `schoolId`, `authorId`, `title`, `description`, `type`, `location`, `status` (string); `startsAt`, `endsAt`, `createdAt`, `updatedAt` (timestamp); `capacity`, `cost`, `reservedSeatCount` (integer) | `visitCount` (integer) | `PUBLISHED`, `reservedSeatCount = 0`. Supply cost explicitly, with zero for a free event. |
+| `activities` / `PromoActivity` | `schoolId`, `authorId`, `title`, `description`, `type`, `location`, `status` (string); `startsAt`, `endsAt`, `createdAt`, `updatedAt` (timestamp); `capacity`, `cost`, `reservedSeatCount` (integer) | `visitCount` (integer), `timeSlots` (array of maps) | `PUBLISHED`, `reservedSeatCount = 0`. Supply cost explicitly, with zero for a free event. |
 | `enrollments` / `Enrollment` | `activityId`, `studentId`, `status` (string); `createdAt`, `updatedAt` (timestamp) | `cancellationReason`, `completionNote` (string) | `ACTIVE`, both notes absent. |
 | `questions` / `Question` | `authorId`, `title`, `body`, `status` (string); `tags` (array of strings); `createdAt`, `updatedAt` (timestamp); `publishedAnswerCount` (integer) | `schoolId`, `acceptedAnswerId` (string) | `PUBLISHED`, `tags = []` if none supplied, `publishedAnswerCount = 0`. |
 | `answers` / `Answer` | `questionId`, `authorId`, `body`, `status` (string); `createdAt`, `updatedAt` (timestamp); `upvoteCount` (integer) | None | `PUBLISHED`, `upvoteCount = 0`. |
 | `answerVotes` / `AnswerVote` | `answerId`, `userId` (string); `value` (integer, exactly `1`); `createdAt` (timestamp) | None | Presence represents one upvote. Removal deletes the document, and adding again creates a new vote with a new `createdAt`. |
 | `reports` / `ContentReport` | `reporterId`, `targetType`, `targetId`, `reason`, `status` (string); `createdAt`, `updatedAt` (timestamp) | None | `OPEN`. Submission has no effect on target visibility. |
 
-Firestore `activities.cost` maps to Kotlin `costMinorUnits: Long` and holds RSD minor units. `capacity`, `visitCount`, and `reservedSeatCount` map to Kotlin `Int`. ACT-01 uses the read-only reservation count to display available seats for upcoming activities. Activity types are `FAIR`, `SCHOOL_TOUR`, and `WORKSHOP`. Report target types are `QUESTION` and `ANSWER`. Store tags trimmed and case-folded consistently with query inputs. `publishedAnswerCount`, `upvoteCount`, and `updatedAt` on users and reports are storage-only fields in this contract.
+Firestore `activities.cost` maps to Kotlin `costMinorUnits: Long` and holds RSD minor units. `capacity`, `visitCount`, and `reservedSeatCount` map to Kotlin `Int`. ACT-01 uses the read-only reservation count to display available seats for upcoming activities. Activity types are `FAIR`, `SCHOOL_TOUR`, and `WORKSHOP`. Report target types are `QUESTION` and `ANSWER`. Store tags trimmed and case-folded consistently with query inputs. `upvoteCount` and `updatedAt` on users and reports are storage-only fields in this contract.
 
 ## Status transitions
 
@@ -135,6 +135,28 @@ Use up to 25 server rows per ordered page. Start the next page after the last ro
 
 MVP text search is case-insensitive local matching over **currently loaded, authorized results only**. An empty result means no match in those results, not in the entire database. School, type, date, and tag filters still run server-side. If further pages are loaded, advance from the last fetched document even when local text filtering hides it. The documented queries do not implement database-wide full-text or arbitrary substring search.
 
+## FB-15/16 question repository and permissions
+
+All four active roles may read `PUBLISHED` questions. Android lists pages of 25 using `createdAt DESC, document ID DESC`, with an optional exact school and one tag filter. The repository uses the existing composite indexes. A single-question lookup uses document ID and the published condition and returns no result for missing or hidden questions. The feed searches the title and body case-insensitively across loaded pages, and **Učitaj još pitanja** advances the server cursor. The school picker uses the first catalog page and schools resolved from loaded questions.
+
+An active high-school student can publish directly under Firestore Rules. The initial document has the authenticated UID as `authorId`, server `createdAt` and `updatedAt`, `PUBLISHED`, zero answers, and no accepted answer. The optional school must exist. Titles and bodies must contain non-whitespace text and are limited to 120 and 3000 characters respectively. Tags serve as categories. A new question supports up to five unique, lowercase tags of up to 24 characters using Serbian Latin letters, digits, single internal spaces, or hyphens. No author name or private profile fields are written to a question. A viewer sees their own display name for their posts and **Srednjoškolac** for other authors. User-profile read permissions are unchanged.
+
+Question updates, deletions, hidden-content access, and answer operations remain denied to all client roles in this slice.
+
+### Verify the question feed locally
+
+From the repository root, start the isolated question rules suite with the ports free.
+
+```sh
+npm install --prefix functions/test/rules --no-package-lock
+npm exec --yes --package=firebase-tools -- firebase emulators:exec --only firestore --project demo-asta-sad-forum "npm --prefix functions/test/rules run test:questions"
+```
+
+1. [Start and seed the local Auth and Firestore emulators](EMULATOR_SEED.md#start-and-seed). Run the Android debug build and open **Pitanja** as each seeded role.
+2. Search for a word from a title or body. Select a school or apply a tag such as **radionice**, then reset the filters. If there are more results, load another page.
+3. As `fb05-highschool-01@example.invalid`, open **Postavi pitanje**, try a blank title, then publish a valid question. The feed reopens with the new question at the top and a zero answer count. Verify that other roles can see it and have no publication action.
+4. The Android emulator integration test is `FirebaseQuestionEmulatorTest`. Set instrumentation arguments `forumEmulator=true` and `forumSeedPassword` to the disposable local seed password. The test creates a question, so run it against disposable seeded emulator data.
+
 ## FB-10 school and program repositories
 
 `FirebaseSchoolRepository(context)` and `FirebaseProgramRepository(context)` implement the existing catalog interfaces. Lists fetch the first 25 server results ordered by school name or program title, then document ID. Program lists filter by the exact school document ID. An absent document returns null. A returned row with missing or wrongly typed data raises `CatalogFailure` with its document ID. Firestore excludes rows missing the sort field from ordered queries. Local search can filter the returned page when ID-05 adds a catalog screen.
@@ -178,7 +200,22 @@ Text search matches title and description case-insensitively within the loaded p
 
 Creates use the Auth UID, the professor's assigned school from their own server profile or an admin-selected school, `PUBLISHED`, zero initial reservations, and server audit timestamps. An edit sends only form fields and `updatedAt`. It checks the stored reservation count before lowering capacity and leaves all counters, ownership, and `createdAt` intact. Cancellation sets `CANCELLED`; removal sets `REMOVED` and retains the document and its historical references. Repeating the same status transition leaves audit timestamps intact.
 
-One activity stores one `startsAt`/`endsAt` interval and one capacity. ACT-05 supports editing that occurrence. For professor CRUD of several independently bookable times within one activity, a follow-up needs stable slot IDs, a parent activity reference, and each slot's own interval, capacity, status, and reservation count. Enrollment references, uniqueness, and capacity transactions must become slot-aware. The follow-up also needs school-scoped slot permissions and a plan to move existing single-occurrence activities and enrollments.
+### PH4-01 activity time slots
+
+An activity may store `timeSlots`, an array of 1–24 maps in chronological order. Each map has an activity-local stable string `id` and Firestore timestamp fields `startsAt` and `endsAt`. The app generates a UUID when adding a term and keeps its ID when editing. Each interval must have a start before its end. Overlapping terms are rejected and adjacent terms may share a boundary. The activity's location applies to all terms.
+
+If `timeSlots` is absent, the existing `startsAt` and `endsAt` define the single term displayed with the activity-local ID `legacy`. Legacy activity forms can still edit that interval. The first use of the term editor saves an explicit schedule and keeps the legacy term unless it is edited. No migration is needed. For an explicit schedule the parent `startsAt` is the first term's start and `endsAt` is the last term's end. These bounds drive existing feed filters and enrollment transitions. Details list actual terms with any gaps. The feed shows the first term and total number of terms for a multi-term activity.
+
+Enrollment is for the entire activity. The existing enrollment ID, capacity and reserved-seat count remain activity-wide. Enrollment closes at the first start and completion opens at the last end, with the existing status checks. Schedule changes affect these gates but preserve current enrollment records, status, revisions, and counts. Managers can edit or remove elapsed terms and must keep at least one term on the activity. No term-level booking, term-level capacity, or prior schedule snapshots are stored.
+
+The emulator-only `updateActivitySchedule` callable takes `activityId`, the current `updatedAt` revision, and the resulting complete `slots` list. The transaction verifies the active manager profile, professor school scope, activity status, and revision. It sorts and persists the schedule and both bounds atomically on the activity document. A concurrent capacity, enrollment counter, or schedule update changes the revision and may require a reload. Client Firestore rules deny direct changes to `timeSlots` and direct changes to an explicit schedule's bounds. Existing published and school-scoped reads cover terms through the parent. No new indexes are needed.
+
+#### Verify PH4-01 locally
+
+1. Start and seed the local Auth, Firestore, and Functions emulators, then open the Android debug build. Follow the [local roster setup](ENROLLMENT_TRANSACTIONS.md#verify-android-enrollment).
+2. As a seeded admin, open **Upravljaj aktivnostima**, choose an upcoming activity, and open its edit screen. Add a non-overlapping term under **Termini aktivnosti**, edit it, and return to details to verify both are listed. Try an overlapping term and confirm it is rejected. Remove a term after confirming. A single remaining term can be edited.
+3. Repeat on an owning-school professor account and check that another school's activity offers no edit action. As a student, check that details show all terms for a published activity and the existing enrollment workflow uses a single shared capacity.
+4. Use the FB-13 callable integration suite and FB-12 activity Rules suite to verify the server checks. [Isolated emulator commands](ENROLLMENT_TRANSACTIONS.md#verify-locally)
 
 ### ACT-05 activity management
 
@@ -199,7 +236,7 @@ npm exec --yes --package=firebase-tools -- firebase emulators:exec --only auth,f
 
 - All active roles can read published activities across schools. Active admins can also read every other status. Active professors can read all statuses at their assigned school. Banned, signed-out, and missing or invalid profiles are denied. The verified Auth UID and its live Firestore profile determine access.
 - Use `status == PUBLISHED` for the shared feed. For a professor's cancelled or removed list, supply the assigned `schoolId` together with the requested `status`. An unscoped professor query for an unpublished status is denied even when it would return no rows. An admin can omit the school filter. The existing FB-11 query shapes and indexes support these calls. Firestore can deny a missing detail read when its fields are needed to prove access. A direct admin read of an absent record returns null.
-- Creation requires an active admin or the school's active professor, an existing school, an author matching the Auth UID, `PUBLISHED`, zero reservations, and server audit timestamps. Client creation omits `visitCount`. Rules validate required fields, activity type, nonblank text, chronological dates, positive integer capacity, and nonnegative integer cost.
+- Creation requires an active admin or the school's active professor, an existing school, an author matching the Auth UID, `PUBLISHED`, zero reservations, and server audit timestamps. Client creation omits `visitCount` and `timeSlots`. Rules validate required fields, activity type, nonblank text, chronological dates, positive integer capacity, and nonnegative integer cost.
 - Only admins and owning-school professors can edit. School, author, `createdAt`, reservation count, and visit count are immutable in client writes. Capacity must cover existing reservations. Form edits and status transitions use separate writes with server `updatedAt`. Removal sets terminal `REMOVED`, retains references, and is the only client deletion path. Client hard deletes are denied for all roles.
 
 ### Verify FB-12 locally

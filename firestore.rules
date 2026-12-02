@@ -133,7 +133,7 @@ service cloud.firestore {
         let fields = ['schoolId', 'authorId', 'title', 'description', 'type', 'startsAt', 'endsAt',
           'location', 'capacity', 'cost', 'reservedSeatCount', 'status', 'createdAt', 'updatedAt'];
         let visits = data.get('visitCount', null);
-        return data.keys().hasAll(fields) && data.keys().hasOnly(fields.concat(['visitCount']))
+        return data.keys().hasAll(fields) && data.keys().hasOnly(fields.concat(['visitCount', 'timeSlots']))
           && documentId(data.schoolId) && documentId(data.authorId)
           && activityText(data.title) && activityText(data.description) && activityText(data.location)
           && data.type in ['FAIR', 'SCHOOL_TOUR', 'WORKSHOP']
@@ -148,10 +148,11 @@ service cloud.firestore {
 
       function validActivityEdit(before, after) {
         let changed = after.diff(before).affectedKeys();
-        let formFields = ['title', 'description', 'type', 'startsAt', 'endsAt', 'location', 'capacity', 'cost'];
+        let formFields = ['title', 'description', 'type', 'location', 'capacity', 'cost'];
+        let editable = before.keys().hasAny(['timeSlots']) ? formFields : formFields.concat(['startsAt', 'endsAt']);
         return before.status in ['PUBLISHED', 'CANCELLED'] &&
-          ((after.status == before.status && changed.hasOnly(formFields.concat(['updatedAt']))
-            && changed.hasAny(formFields))
+          ((after.status == before.status && changed.hasOnly(editable.concat(['updatedAt']))
+            && changed.hasAny(editable))
           || (changed.hasOnly(['status', 'updatedAt'])
             && (after.status == 'REMOVED' || (before.status == 'PUBLISHED' && after.status == 'CANCELLED'))));
       }
@@ -165,12 +166,46 @@ service cloud.firestore {
         && request.resource.data.authorId == request.auth.uid
         && request.resource.data.status == 'PUBLISHED'
         && request.resource.data.reservedSeatCount == 0
-        && !request.resource.data.keys().hasAny(['visitCount']);
+        && !request.resource.data.keys().hasAny(['visitCount', 'timeSlots']);
 
       allow update: if (isAdmin() || ownsActivitySchool(resource.data.schoolId))
         && validActivity(request.resource.data) && isUpdateAudit()
         && validActivityEdit(resource.data, request.resource.data);
       // Removal is a status update. The document remains for enrollment history.
+    }
+
+    match /questions/{questionId} {
+      function questionText(value, maximum) {
+        return value is string && value.size() <= maximum && value.matches('(?s).*[^\\s\\p{Z}].*');
+      }
+
+      function tagAtValid(tags, index) {
+        return tags.size() <= index || (tags[index] is string && tags[index].size() <= 24
+          && tags[index].matches('[a-z0-9čćžšđ]+([ -][a-z0-9čćžšđ]+)*'));
+      }
+
+      function validTags(tags) {
+        return tags is list && tags.size() <= 5 && tags.toSet().size() == tags.size()
+          && tagAtValid(tags, 0) && tagAtValid(tags, 1) && tagAtValid(tags, 2)
+          && tagAtValid(tags, 3) && tagAtValid(tags, 4);
+      }
+
+      function validNewQuestion(data) {
+        let fields = ['authorId', 'title', 'body', 'tags', 'status', 'publishedAnswerCount', 'createdAt', 'updatedAt'];
+        let schoolId = data.get('schoolId', null);
+        return data.keys().hasAll(fields) && data.keys().hasOnly(fields.concat(['schoolId', 'acceptedAnswerId']))
+          && data.authorId == request.auth.uid && documentId(data.authorId)
+          && questionText(data.title, 120) && questionText(data.body, 3000)
+          && validTags(data.tags) && data.status == 'PUBLISHED'
+          && data.publishedAnswerCount is int && data.publishedAnswerCount == 0
+          && data.get('acceptedAnswerId', null) == null
+          && (schoolId == null || (documentId(schoolId) && existsAfter(schoolPath(schoolId))))
+          && isCreationAudit();
+      }
+
+      allow get, list: if resource.data.status == 'PUBLISHED' && callerHasRole(roles());
+      allow create: if callerHasRole(['HIGHSCHOOL_STUDENT'])
+        && validNewQuestion(request.resource.data);
     }
 
     match /{document=**} {

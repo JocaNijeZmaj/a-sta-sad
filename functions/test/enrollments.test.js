@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { fixtures } from '../scripts/emulator-fixtures.js';
+import { saveActivitySchedule } from '../src/activitySchedule.js';
 import { enrollmentOperations } from '../src/enrollments.js';
 import { pairId } from '../src/pairId.js';
 
@@ -112,6 +113,7 @@ function setup(documents = enrollments()) {
   };
   return {
     ...enrollmentOperations(db, { now: () => currentTime }),
+    schedule: (uid, input) => saveActivitySchedule(db, uid, input),
     documents,
     replace,
     time: (value) => { currentTime = value; },
@@ -523,4 +525,77 @@ test('roster pagination uses the activity scope and retains historical rows at t
   await rejects(db.listParticipants('professor', { ...request, after: {
     id: pairId('other-activity', 'student'), updatedAt,
   } }), 'invalid-argument');
+});
+
+const term = (id, start, end) => ({ id, startsAt: revision(stamp(start)), endsAt: revision(stamp(end)) });
+const scheduleInput = (db, slots) => ({
+  ...request, revision: revision(db.documents.get(activityPath).updatedAt), slots,
+});
+
+function scheduleFixture() {
+  const db = setup();
+  db.replace('schools/school-one', {});
+  db.replace('schools/school-two', {});
+  db.replace('users/admin', profile('ADMIN'));
+  db.replace('users/professor', profile('PROFESSOR', { schoolId: 'school-one' }));
+  db.replace('users/elsewhere', profile('PROFESSOR', { schoolId: 'school-two' }));
+  db.replace('users/banned', profile('ADMIN', { status: 'BANNED' }));
+  return db;
+}
+
+test('a legacy activity gains stable terms and keeps existing attendance and activity-level capacity', async () => {
+  const db = scheduleFixture();
+  await db.enroll('student', request);
+  const current = db.enrollment('student');
+  const createdAt = db.documents.get(activityPath).createdAt;
+  assert.equal(db.documents.get(activityPath).timeSlots, undefined);
+  const first = term('legacy', 10, 20);
+  const second = term('second', 50, 60);
+  await db.schedule('admin', scheduleInput(db, [second, first]));
+  const saved = db.documents.get(activityPath);
+  assert.deepEqual(saved.timeSlots.map(({ id }) => id), ['legacy', 'second']);
+  assert.ok(saved.startsAt.isEqual(stamp(10)) && saved.endsAt.isEqual(stamp(60)));
+  await rejects(db.enroll('highschool', request), 'resource-exhausted', 'ACTIVITY_FULL');
+  db.time(stamp(25));
+  await rejects(db.enroll('highschool', request), 'failed-precondition', 'ACTIVITY_STARTED');
+  await rejects(db.complete('student', db.completeData()), 'failed-precondition', 'ACTIVITY_ONGOING');
+  await db.schedule('admin', scheduleInput(db, [term('second', 55, 65), first]));
+  assert.equal(db.documents.get(activityPath).timeSlots[1].id, 'second');
+  await db.schedule('professor', scheduleInput(db, [first]));
+  db.time(stamp(65));
+  await db.complete('student', db.completeData());
+  assert.equal(db.enrollment('student').status, 'COMPLETED');
+  assert.ok(db.enrollment('student').createdAt.isEqual(current.createdAt));
+  assert.ok(db.documents.get(activityPath).createdAt.isEqual(createdAt));
+  assert.equal(db.seats(), 1);
+});
+
+test('slot writes reject ordinary users, a cross-school professor, and invalid or overlapping schedules', async () => {
+  const db = scheduleFixture();
+  const valid = scheduleInput(db, [term('a', 10, 20), term('b', 20, 25)]);
+  for (const uid of ['student', 'highschool', 'elsewhere', 'banned', 'missing']) {
+    await rejects(db.schedule(uid, valid), 'permission-denied');
+  }
+  await rejects(db.schedule(undefined, valid), 'unauthenticated');
+  await rejects(db.schedule('admin', scheduleInput(db, [])), 'invalid-argument', 'SLOT_COUNT');
+  await rejects(db.schedule('admin', scheduleInput(db, [term('a', 20, 20)])), 'invalid-argument', 'SLOT_INTERVAL');
+  await rejects(db.schedule('admin', scheduleInput(db, [term('a', 10, 21), term('b', 20, 25)])), 'invalid-argument', 'SLOT_OVERLAP');
+  await rejects(db.schedule('admin', scheduleInput(db, [term('a', 10, 20), term('a', 20, 25)])), 'invalid-argument');
+  assert.equal(db.documents.get(activityPath).timeSlots, undefined);
+  await db.schedule('professor', valid);
+  await rejects(db.schedule('admin', valid), 'failed-precondition', 'STALE_ACTIVITY');
+  db.replace(activityPath, { ...db.documents.get(activityPath), status: 'REMOVED' });
+  await rejects(db.schedule('admin', scheduleInput(db, valid.slots)), 'failed-precondition', 'ACTIVITY_REMOVED');
+});
+
+test('a retried schedule write does not overwrite a concurrent enrollment or role change', async () => {
+  const db = scheduleFixture();
+  const input = scheduleInput(db, [term('legacy', 10, 20), term('later', 30, 40)]);
+  db.beforeCommit(() => db.replace(activityPath, activity({ reservedSeatCount: 1, updatedAt: stamp(2) })));
+  await rejects(db.schedule('admin', input), 'failed-precondition', 'STALE_ACTIVITY');
+  assert.equal(db.seats(), 1);
+  assert.equal(db.documents.get(activityPath).timeSlots, undefined);
+  db.beforeCommit(() => db.replace('users/professor', profile('PROFESSOR', { schoolId: 'school-two' })));
+  await rejects(db.schedule('professor', scheduleInput(db, input.slots)), 'permission-denied');
+  assert.equal(db.retries(), 2);
 });

@@ -2,6 +2,7 @@ package rs.astasad.app.data.repository
 
 import java.time.Instant
 import rs.astasad.app.data.model.ActivityStatus
+import rs.astasad.app.data.model.ActivityTimeSlot
 import rs.astasad.app.data.model.ActivityType
 import rs.astasad.app.data.model.PromoActivity
 
@@ -25,6 +26,13 @@ interface ActivityRepository {
 
     /** If supplied, the revision must match the document inside the write transaction. */
     suspend fun updateActivity(activityId: String, details: ActivityDetails, expectedUpdatedAt: Instant? = null)
+    /** Persist a nonempty schedule and its activity-level interval in one trusted write. */
+    suspend fun updateActivitySchedule(
+        activityId: String, slots: List<ActivityTimeSlot>, expectedUpdatedAt: Instant
+    ) {
+        throw ActivityFailure(ActivityFailure.Reason.CONFIGURATION_UNAVAILABLE, activityId)
+    }
+
     suspend fun cancelActivity(activityId: String, expectedUpdatedAt: Instant? = null)
     suspend fun removeActivity(activityId: String, expectedUpdatedAt: Instant? = null)
 }

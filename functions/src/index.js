@@ -1,4 +1,5 @@
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import { saveActivitySchedule } from './activitySchedule.js';
 import { localAdminSdk } from './adminSdk.js';
 import { enrollmentOperations } from './enrollments.js';
 import { privilegedAccounts } from './privilegedAccounts.js';
@@ -60,3 +61,6 @@ export const addActivityParticipant = onCall((request) =>
 
 export const removeActivityParticipant = onCall((request) =>
   enrollmentOperations(emulatorSdk().db).removeParticipant(request.auth?.uid, request.data));
+
+export const updateActivitySchedule = onCall((request) =>
+  saveActivitySchedule(emulatorSdk().db, request.auth?.uid, request.data));

@@ -296,6 +296,14 @@ A Kotlin/Jetpack Compose Android app for discovering school and academy activiti
 - **Constraints:** Ne prikazivati listu ličnih podataka učesnika drugim ulogama.
 - **Acceptance criteria:** Profesor upravlja samo za svoju školu, admin za sve; student ne može menjati druge; nema duplih prijava.
 
+### PH4-01 — Dodavanje, izmena i uklanjanje termina aktivnosti
+
+- **Depends on:** `ACT-05`, `FB-12`, `FB-13` | **Deadline:** 2026-12-08
+- **Goal:** Admin uređuje termine bilo koje aktivnosti, a profesor samo aktivnosti svoje škole.
+- **Implementation brief:** Termini imaju stabilne ID-jeve. Detalji prikazuju svaki termin. Postojeća aktivnost sa jednim vremenskim intervalom radi bez migracije. Prvi početak i poslednji kraj određuju granice aktivnosti.
+- **Constraints:** Bar jedan termin po aktivnosti, najviše 24. Preklapanje termina se odbija. Kapacitet i prijave važe za celu aktivnost.
+- **Acceptance criteria:** Admin i ovlašćeni profesor dodaju, menjaju i uz potvrdu uklanjaju termine. Student i srednjoškolac čitaju termine objavljenih aktivnosti. Izmena termina čuva postojeće prijave i broj rezervisanih mesta. [Firestore ugovor i lokalna provera](FIRESTORE_SCHEMA.md#ph4-01-activity-time-slots)
+
 ### FOR-05 — Glasanje za korisne odgovore
 
 - **Status:** `TODO` | **Area:** Q&A forum | **Priority:** Srednji | **Estimate:** 3 h

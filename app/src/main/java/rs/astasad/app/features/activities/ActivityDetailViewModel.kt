@@ -81,7 +81,7 @@ internal class ActivityDetailViewModel(
 
     init { load() }
 
-    fun refreshAfterRoster() = load()
+    fun refreshDetails() = load()
 
     fun retry() {
         if (_state.value is ActivityDetailState.Error || _state.value == ActivityDetailState.NotFound) load()

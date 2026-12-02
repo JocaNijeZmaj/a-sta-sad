@@ -29,6 +29,8 @@ import rs.astasad.app.R
 import rs.astasad.app.data.model.ActivityStatus
 import rs.astasad.app.data.model.ActivityType
 import rs.astasad.app.data.model.PromoActivity
+import rs.astasad.app.data.model.ActivityTimeSlot
+import rs.astasad.app.data.model.scheduledTerms
 import rs.astasad.app.ui.components.AstaButton
 import rs.astasad.app.ui.components.AstaCard
 import rs.astasad.app.ui.components.AstaErrorMessage
@@ -109,7 +111,13 @@ private fun ActivityDetailBody(
         Column(verticalArrangement = Arrangement.spacedBy(AstaDimens.textSpacing)) {
             ActivityDetailField(R.string.activity_detail_school, details.schoolName ?: stringResource(R.string.activity_school_unavailable))
             details.organizerName?.let { ActivityDetailField(R.string.activity_detail_organizer, it) }
-            ActivityDetailField(R.string.activity_detail_schedule, activitySchedule(activity.startsAt, activity.endsAt))
+            val terms = activity.scheduledTerms()
+            Text(
+                stringResource(if (terms.size == 1) R.string.activity_detail_schedule else R.string.activity_slots_title),
+                style = typography.labelLarge
+            )
+            terms.forEach { Text(activitySchedule(it.startsAt, it.endsAt), style = typography.bodyMedium) }
+            if (terms.size > 1) Text(stringResource(R.string.activity_slots_shared), style = typography.bodySmall)
             ActivityDetailField(R.string.activity_detail_location, activity.location)
             val price = if (activity.costMinorUnits == 0L) stringResource(R.string.activity_detail_free)
                 else stringResource(R.string.activity_detail_price_rsd, activityPriceAmount(activity.costMinorUnits))
@@ -231,6 +239,10 @@ private fun ActivityDetailPreview() {
         title = "Radionica elektronike",
         description = "Sastavi jednostavno elektronsko kolo, isprobaj svoj prototip i razgovaraj sa studentima o njihovim projektima.",
         type = ActivityType.WORKSHOP, startsAt = start, endsAt = start.plusSeconds(7200),
+        timeSlots = listOf(
+            ActivityTimeSlot("one", start, start.plusSeconds(1800)),
+            ActivityTimeSlot("two", start.plusSeconds(3600), start.plusSeconds(7200))
+        ),
         location = "Laboratorija", capacity = 12, costMinorUnits = 0, status = ActivityStatus.PUBLISHED,
         createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH, reservedSeatCount = 4
     )

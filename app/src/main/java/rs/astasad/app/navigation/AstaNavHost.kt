@@ -61,7 +61,9 @@ import rs.astasad.app.features.auth.LogoutState
 import rs.astasad.app.features.auth.ProfileSessionScreen
 import rs.astasad.app.features.auth.ProfileSessionViewModel
 import rs.astasad.app.features.auth.ProfileState
+import rs.astasad.app.features.forum.CreateQuestionScreen
 import rs.astasad.app.features.forum.ForumScreen
+import rs.astasad.app.features.forum.ForumViewModel
 import rs.astasad.app.features.highschool.HighSchoolDashboardScreen
 import rs.astasad.app.features.profile.ProfileScreen
 import rs.astasad.app.features.professor.ProfessorDashboardScreen
@@ -80,6 +82,7 @@ internal fun AstaNavHost(
     createActivityForm: (UserProfile) -> ActivityCreateViewModel,
     editActivityForm: (String, UserProfile) -> ActivityEditViewModel,
     manageActivities: (UserProfile, ActivityStatus) -> ActivityManagementViewModel,
+    createForum: (UserProfile) -> ForumViewModel,
     adminUsers: AdminUserTools? = null,
     createMyEnrollments: ((UserProfile) -> MyEnrollmentsViewModel)? = null,
     createRoster: ((String, UserProfile) -> ParticipantManagementViewModel)? = null
@@ -96,7 +99,7 @@ internal fun AstaNavHost(
                 key(profile.id, profile.role, profile.schoolId) {
                     SignedInNavHost(
                         profile, logout, authViewModel::signOut, activityFeedFactory, createActivityDetail,
-                        createActivityForm, editActivityForm, manageActivities, adminUsers, createMyEnrollments, createRoster
+                        createActivityForm, editActivityForm, manageActivities, createForum, adminUsers, createMyEnrollments, createRoster
                     )
                 }
             } else {
@@ -142,6 +145,7 @@ private fun SignedInNavHost(
     createActivityForm: (UserProfile) -> ActivityCreateViewModel,
     editActivityForm: (String, UserProfile) -> ActivityEditViewModel,
     manageActivities: (UserProfile, ActivityStatus) -> ActivityManagementViewModel,
+    createForum: (UserProfile) -> ForumViewModel,
     adminUsers: AdminUserTools?,
     createMyEnrollments: ((UserProfile) -> MyEnrollmentsViewModel)?,
     createRoster: ((String, UserProfile) -> ParticipantManagementViewModel)?
@@ -212,8 +216,21 @@ private fun SignedInNavHost(
         }
     }
 
+    fun forumModel(entry: NavBackStackEntry): ForumViewModel {
+        val factory = viewModelFactory { initializer { createForum(profile) } }
+        return ViewModelProvider(entry, factory)[ForumViewModel::class.java]
+    }
+
+    val canPublishQuestion = profile.role == UserRole.HIGHSCHOOL_STUDENT
+    val showingQuestionForm = currentRoute == CREATE_QUESTION_ROUTE
+    val questionModel = if (showingQuestionForm && canPublishQuestion) {
+        remember(backStackEntry) { forumModel(navController.getBackStackEntry(AstaDestination.Forum.route)) }
+    } else null
+    val questionBusy = questionModel?.form?.collectAsStateWithLifecycle()?.value?.saving == true
     AstaAppScaffold(
         title = when {
+            showingQuestionForm -> stringResource(R.string.forum_create)
+            selectedTab == AstaDestination.Forum -> stringResource(R.string.forum_title)
             showingUsers -> stringResource(R.string.admin_users_title)
             userEntry != null -> stringResource(if (userEntry.isNewAdminUser()) R.string.add_user_title else R.string.admin_users_edit)
             showingManage -> stringResource(R.string.activity_manage_title)
@@ -224,7 +241,7 @@ private fun SignedInNavHost(
             createEntry != null -> stringResource(R.string.activity_create_title)
             else -> selectedTab?.takeUnless { it == AstaDestination.Dashboard }?.let { stringResource(it.label) }
         },
-        onNavigateBack = if (showingRoster || showingEnrollments || showingUsers || (userEntry != null && !userBusy) || showingDetail || showingManage || (createEntry != null && !creationBusy) || (editEntry != null && !editBusy)) {
+        onNavigateBack = if ((showingQuestionForm && !questionBusy) || showingRoster || showingEnrollments || showingUsers || (userEntry != null && !userBusy) || showingDetail || showingManage || (createEntry != null && !creationBusy) || (editEntry != null && !editBusy)) {
             { navController.popBackStack() }
         } else null,
         bottomBar = {
@@ -253,6 +270,9 @@ private fun SignedInNavHost(
                     ViewModelProvider(entry, activityFeedFactory)[ActivityFeedViewModel::class.java]
                 }
                 val state by viewModel.state.collectAsStateWithLifecycle()
+                LifecycleEventEffect(Lifecycle.Event.ON_RESUME, lifecycleOwner = entry) {
+                    if (entry.savedStateHandle.remove<Boolean>(REFRESH_ACTIVITY_FEED) == true) viewModel.refresh()
+                }
                 ActivitiesScreen(
                     state,
                     onRetry = viewModel::retry,
@@ -341,8 +361,25 @@ private fun SignedInNavHost(
                                 }
                         }
                     }
+                    LaunchedEffect(state.scheduleSaved, state.needsReload) {
+                        if (!state.scheduleSaved && !state.needsReload) return@LaunchedEffect
+                        navController.previousBackStackEntry
+                            ?.takeIf { it.destination.route == ACTIVITY_DETAIL_ROUTE }
+                            ?.savedStateHandle?.set(REFRESH_ACTIVITY_DETAIL, true)
+                        for ((route, key) in listOf(
+                            MANAGE_ACTIVITIES_ROUTE to REFRESH_MANAGEMENT,
+                            AstaDestination.Activities.route to REFRESH_ACTIVITY_FEED
+                        )) {
+                            try {
+                                navController.getBackStackEntry(route).savedStateHandle[key] = true
+                            } catch (_: IllegalArgumentException) {
+                                // The list is not on the current back stack.
+                            }
+                        }
+                    }
                     ActivityEditScreen(
-                        state, model::updateForm, model::reload, model::save, model::cancelActivity, model::removeActivity
+                        state, model::updateForm, model::reload, model::save, model::cancelActivity, model::removeActivity,
+                        model::openTerm, model::changeTerm, model::closeTerm, model::saveTerm, model::removeTerm
                     )
                 }
             }
@@ -370,7 +407,7 @@ private fun SignedInNavHost(
                 }
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 LifecycleEventEffect(Lifecycle.Event.ON_RESUME, lifecycleOwner = entry) {
-                    if (entry.savedStateHandle.remove<Boolean>(REFRESH_AFTER_ROSTER) == true) viewModel.refreshAfterRoster()
+                    if (entry.savedStateHandle.remove<Boolean>(REFRESH_ACTIVITY_DETAIL) == true) viewModel.refreshDetails()
                 }
                 ActivityDetailScreen(
                     state, onRetry = viewModel::retry,
@@ -387,7 +424,7 @@ private fun SignedInNavHost(
                     }) else null,
                     onManageRoster = if (rosterFactory != null) ({ activityId ->
                         if (navController.currentBackStackEntry == entry) {
-                            entry.savedStateHandle[REFRESH_AFTER_ROSTER] = true
+                            entry.savedStateHandle[REFRESH_ACTIVITY_DETAIL] = true
                             navController.navigate("roster/${encodedActivityId(activityId)}")
                         }
                     }) else null,
@@ -399,7 +436,29 @@ private fun SignedInNavHost(
                 )
             }
             if (userTools != null) adminUserScreens(navController, profile.id, userTools)
-            composable(AstaDestination.Forum.route) { ForumScreen() }
+            composable(AstaDestination.Forum.route) { entry ->
+                val model = remember(entry) { forumModel(entry) }
+                val onCreate = if (canPublishQuestion) ({
+                    if (navController.currentBackStackEntry == entry) {
+                        model.beginQuestion()
+                        navController.navigate(CREATE_QUESTION_ROUTE)
+                    }
+                }) else null
+                ForumScreen(model, onCreate)
+            }
+            if (canPublishQuestion) {
+                composable(CREATE_QUESTION_ROUTE) { entry ->
+                    val root = remember(entry) { navController.getBackStackEntry(AstaDestination.Forum.route) }
+                    val model = remember(root) { forumModel(root) }
+                    val form by model.form.collectAsStateWithLifecycle()
+                    val feed by model.state.collectAsStateWithLifecycle()
+                    BackHandler(enabled = form.saving) { }
+                    LaunchedEffect(form.finished) {
+                        if (form.finished && navController.currentBackStackEntry == entry) navController.popBackStack()
+                    }
+                    CreateQuestionScreen(form, feed, model::editDraft, model::publish, model::loadSchools)
+                }
+            }
             if (enrollmentFactory != null) {
                 composable(MY_ENROLLMENTS_ROUTE) { entry ->
                     val model = remember(entry) {
@@ -435,7 +494,9 @@ private const val ACTIVITY_DETAIL_ROUTE = "activity/{$ACTIVITY_ID_ARGUMENT}?$ACT
 private const val MANAGE_ACTIVITIES_ROUTE = "manage-activities?$ACTIVITY_NOTICE_ARGUMENT={$ACTIVITY_NOTICE_ARGUMENT}"
 private const val EDIT_ACTIVITY_ROUTE = "edit-activity/{$ACTIVITY_ID_ARGUMENT}"
 private const val ROSTER_ROUTE = "roster/{$ACTIVITY_ID_ARGUMENT}"
-private const val REFRESH_AFTER_ROSTER = "refreshAfterRoster"
+private const val REFRESH_ACTIVITY_FEED = "refreshActivityFeed"
+private const val REFRESH_ACTIVITY_DETAIL = "refreshActivityDetail"
+private const val CREATE_QUESTION_ROUTE = "create-question"
 private const val CREATE_ACTIVITY_ROUTE = "create-activity"
 
 private fun activityIdArgument() = navArgument(ACTIVITY_ID_ARGUMENT) { type = NavType.StringType }

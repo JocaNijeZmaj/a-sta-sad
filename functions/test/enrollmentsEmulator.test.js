@@ -313,6 +313,49 @@ test('FB-13 callable transactions with the isolated Firebase Emulator Suite', { 
     assert.equal((await invoke('removeActivityParticipant', professor, target)).body.result?.changed, false);
   });
 
+  await suite.test('PH4-01 schedule CRUD preserves an existing activity enrollment and rejects cross-school edits', async () => {
+    const activity = await newActivity('ph4-01-terms', { schoolId: 'fb05-school-01', capacity: 2 });
+    const activityId = activity.id;
+    assert.equal((await invoke('enrollInActivity', student, { activityId })).status, 200);
+    const before = await activity.get();
+    const originalEnrollment = (await row(activityId, student).get()).data();
+    const wire = (value) => ({ seconds: value.seconds, nanoseconds: value.nanoseconds });
+    const legacy = { id: 'legacy', startsAt: wire(before.get('startsAt')), endsAt: wire(before.get('endsAt')) };
+    const later = { id: 'second', startsAt: { ...legacy.endsAt, seconds: legacy.endsAt.seconds + 600 },
+      endsAt: { ...legacy.endsAt, seconds: legacy.endsAt.seconds + 3600 } };
+    const input = { activityId, revision: revision(before), slots: [legacy, later] };
+    for (const uid of [student, highschool]) {
+      failure(await invoke('updateActivitySchedule', uid, input), 403, 'PERMISSION_DENIED');
+    }
+    const other = await newActivity('ph4-01-other', { schoolId: 'fb05-school-02' });
+    failure(await invoke('updateActivitySchedule', professor, {
+      ...input, activityId: other.id, revision: revision(await other.get()),
+    }), 403, 'PERMISSION_DENIED');
+    assert.equal((await invoke('updateActivitySchedule', admin, input)).status, 200);
+    const added = await activity.get();
+    assert.equal(added.get('timeSlots').length, 2);
+    assert.deepEqual(wire(added.get('endsAt')), later.endsAt);
+    assert.equal((await changeDocument(tokens.get(admin), activity.path, {
+      endsAt: { timestampValue: '2099-01-02T00:00:00Z' },
+    })).status, 403);
+
+    const edited = { ...later, endsAt: { ...later.endsAt, seconds: later.endsAt.seconds + 120 } };
+    assert.equal((await invoke('updateActivitySchedule', professor, {
+      ...input, revision: revision(added), slots: [legacy, edited],
+    })).status, 200);
+    const changed = await activity.get();
+    assert.deepEqual(wire(changed.get('endsAt')), edited.endsAt);
+    assert.equal(changed.get('timeSlots')[1].id, later.id);
+    assert.equal((await invoke('updateActivitySchedule', admin, {
+      ...input, revision: revision(changed), slots: [legacy],
+    })).status, 200);
+    const removed = await activity.get();
+    assert.equal(removed.get('timeSlots').length, 1);
+    assert.deepEqual(wire(removed.get('endsAt')), legacy.endsAt);
+    assert.equal(removed.get('reservedSeatCount'), 1);
+    assert.deepEqual((await row(activityId, student).get()).data(), originalEnrollment);
+  });
+
   await suite.test('an existing FB-05 canonical record can be reactivated without losing creation history', async () => {
     const activity = activities.doc('fb05-activity-04');
     const snapshot = await enrollments.where('activityId', '==', activity.id).get();

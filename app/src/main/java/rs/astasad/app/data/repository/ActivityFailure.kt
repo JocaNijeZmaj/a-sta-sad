@@ -14,6 +14,8 @@ class ActivityFailure(
         INVALID_STATUS_TRANSITION,
         CAPACITY_BELOW_RESERVATIONS,
         STALE_ACTIVITY,
+        INVALID_SCHEDULE,
+        OVERLAPPING_SLOTS,
         UNAVAILABLE,
         /** Creation was confirmed. Reload using documentId. */
         CREATED_RESULT_UNAVAILABLE,

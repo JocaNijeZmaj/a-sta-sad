@@ -1,6 +1,8 @@
 package rs.astasad.app.data.repository.firebase
 
 import java.time.Instant
+import org.json.JSONArray
+import org.json.JSONObject
 import android.content.Context
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
@@ -13,6 +15,7 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.Source
 import kotlinx.coroutines.tasks.await
 import rs.astasad.app.data.model.ActivityStatus
+import rs.astasad.app.data.model.ActivityTimeSlot
 import rs.astasad.app.data.model.UserProfile
 import rs.astasad.app.data.model.canCreateActivity
 import rs.astasad.app.data.model.PromoActivity
@@ -83,7 +86,45 @@ class FirebaseActivityRepository(context: Context) : ActivityRepository {
 
     override suspend fun updateActivity(activityId: String, details: ActivityDetails, expectedUpdatedAt: Instant?) {
         val fields = details.activityFields()
-        update(activityId, expectedUpdatedAt) { current -> current.activityEdits(fields, details.capacity) }
+        update(activityId, expectedUpdatedAt) { current ->
+            if (current.timeSlots.isNotEmpty() &&
+                (details.startsAt != current.startsAt || details.endsAt != current.endsAt)
+            ) throw ActivityFailure(Reason.INVALID_SCHEDULE, activityId)
+            val patch = if (current.timeSlots.isEmpty()) fields else fields - setOf("startsAt", "endsAt")
+            current.activityEdits(patch, details.capacity)
+        }
+    }
+
+    override suspend fun updateActivitySchedule(
+        activityId: String, slots: List<ActivityTimeSlot>, expectedUpdatedAt: Instant
+    ) {
+        requireActivityId(activityId)
+        fun Instant.asJson() = JSONObject().put("seconds", epochSecond).put("nanoseconds", nano)
+        val schedule = JSONArray()
+        slots.forEach { slot ->
+            schedule.put(JSONObject().put("id", slot.id)
+                .put("startsAt", slot.startsAt.asJson()).put("endsAt", slot.endsAt.asJson()))
+        }
+        val data = JSONObject().put("activityId", activityId)
+            .put("revision", expectedUpdatedAt.asJson()).put("slots", schedule)
+        try {
+            val result = callLocalFunction(app, "updateActivitySchedule", data)
+            if (!result.optBoolean("saved")) throw ActivityFailure(Reason.UNAVAILABLE, activityId)
+        } catch (failure: LocalCallableFailure) {
+            val reason = when (failure.details) {
+                "STALE_ACTIVITY" -> Reason.STALE_ACTIVITY
+                "ACTIVITY_REMOVED" -> Reason.INVALID_STATUS_TRANSITION
+                "SLOT_OVERLAP" -> Reason.OVERLAPPING_SLOTS
+                else -> when (failure.status) {
+                    "NO_ORIGIN", "NO_PROJECT" -> Reason.CONFIGURATION_UNAVAILABLE
+                    "INVALID_ARGUMENT" -> Reason.INVALID_SCHEDULE
+                    else -> activityFailureReason(failure.status).let {
+                        if (it == Reason.UNEXPECTED) Reason.UNAVAILABLE else it
+                    }
+                }
+            }
+            throw ActivityFailure(reason, activityId)
+        }
     }
 
     override suspend fun cancelActivity(activityId: String, expectedUpdatedAt: Instant?) =

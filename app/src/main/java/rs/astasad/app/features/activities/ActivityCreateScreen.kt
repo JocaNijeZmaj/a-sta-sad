@@ -88,6 +88,7 @@ internal fun ActivityFormFields(
     errors: Map<ActivityCreateField, Int>,
     enabled: Boolean,
     onFormChange: (ActivityCreateField, (ActivityCreateForm) -> ActivityCreateForm) -> Unit,
+    showSchedule: Boolean = true,
     schoolField: @Composable () -> Unit
 ) {
     ActivityFormTextField(errors, enabled, ActivityCreateField.TITLE, form.title, R.string.activity_create_name) {
@@ -109,13 +110,15 @@ internal fun ActivityFormFields(
     )
     schoolField()
 
-    val dateHint = stringResource(R.string.activity_create_date_hint)
-    ActivityFormTextField(
-        errors, enabled, ActivityCreateField.START, form.startsAt, R.string.activity_create_start, hint = dateHint
-    ) { value -> onFormChange(ActivityCreateField.START) { it.copy(startsAt = value) } }
-    ActivityFormTextField(
-        errors, enabled, ActivityCreateField.END, form.endsAt, R.string.activity_create_end, hint = dateHint
-    ) { value -> onFormChange(ActivityCreateField.END) { it.copy(endsAt = value) } }
+    if (showSchedule) {
+        val dateHint = stringResource(R.string.activity_create_date_hint)
+        ActivityFormTextField(
+            errors, enabled, ActivityCreateField.START, form.startsAt, R.string.activity_create_start, hint = dateHint
+        ) { value -> onFormChange(ActivityCreateField.START) { it.copy(startsAt = value) } }
+        ActivityFormTextField(
+            errors, enabled, ActivityCreateField.END, form.endsAt, R.string.activity_create_end, hint = dateHint
+        ) { value -> onFormChange(ActivityCreateField.END) { it.copy(endsAt = value) } }
+    }
     ActivityFormTextField(errors, enabled, ActivityCreateField.LOCATION, form.location, R.string.activity_detail_location) {
         value -> onFormChange(ActivityCreateField.LOCATION) { it.copy(location = value) }
     }

@@ -20,6 +20,7 @@ import java.time.Instant
 import rs.astasad.app.R
 import rs.astasad.app.data.model.ActivityStatus
 import rs.astasad.app.data.model.ActivityType
+import rs.astasad.app.data.model.ActivityTimeSlot
 import rs.astasad.app.data.model.PromoActivity
 import rs.astasad.app.ui.components.AstaButton
 import rs.astasad.app.ui.components.AstaErrorMessage
@@ -33,7 +34,12 @@ internal fun ActivityEditScreen(
     onReload: () -> Unit,
     onSave: () -> Unit,
     onCancel: () -> Unit,
-    onRemove: () -> Unit
+    onRemove: () -> Unit,
+    onOpenTerm: (ActivityTimeSlot?) -> Unit,
+    onChangeTerm: (String, String) -> Unit,
+    onCloseTerm: () -> Unit,
+    onSaveTerm: () -> Unit,
+    onRemoveTerm: (ActivityTimeSlot) -> Unit
 ) {
     ActivityFormLayout {
         if (state.loading) {
@@ -49,7 +55,9 @@ internal fun ActivityEditScreen(
         }
 
         Text(activityStatusLabel(activity.status), style = MaterialTheme.typography.titleMedium)
-        ActivityFormFields(state.form, state.errors, state.canChange, onFormChange) {
+        ActivityFormFields(
+            state.form, state.errors, state.canChange, onFormChange, showSchedule = activity.timeSlots.isEmpty()
+        ) {
             Text(stringResource(R.string.activity_detail_school), style = MaterialTheme.typography.labelLarge)
             Text(state.schoolName ?: activity.schoolId, style = MaterialTheme.typography.bodyMedium)
         }
@@ -67,6 +75,7 @@ internal fun ActivityEditScreen(
             stringResource(R.string.activity_edit_save), onClick = onSave,
             modifier = Modifier.fillMaxWidth(), enabled = state.canChange && state.hasChanges
         )
+        ActivityScheduleEditor(state, onOpenTerm, onChangeTerm, onCloseTerm, onSaveTerm, onRemoveTerm)
         ActivityStatusActions(activity.status, state.canChange, onCancel, onRemove)
     }
 }
@@ -121,7 +130,8 @@ private fun ActivityEditPreview() {
     AstaTheme {
         ActivityEditScreen(
             ActivityEditState(activity, "Akademija Svetionik", activity.toActivityForm(), loading = false),
-            onFormChange = { _, _ -> }, onReload = {}, onSave = {}, onCancel = {}, onRemove = {}
+            onFormChange = { _, _ -> }, onReload = {}, onSave = {}, onCancel = {}, onRemove = {},
+            onOpenTerm = {}, onChangeTerm = { _, _ -> }, onCloseTerm = {}, onSaveTerm = {}, onRemoveTerm = {}
         )
     }
 }

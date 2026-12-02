@@ -6,7 +6,9 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 import rs.astasad.app.data.model.AccountStatus
 import rs.astasad.app.data.model.ActivityStatus
+import rs.astasad.app.data.model.ActivityTimeSlot
 import rs.astasad.app.data.model.ActivityType
+import rs.astasad.app.data.model.MAX_ACTIVITY_TIME_SLOTS
 import rs.astasad.app.data.model.PromoActivity
 import rs.astasad.app.data.model.UserProfile
 import rs.astasad.app.data.model.UserRole
@@ -39,12 +41,31 @@ internal fun decodeActivity(id: String, data: Map<String, Any?>): PromoActivity 
         updatedAt < createdAt || capacity == 0 || reserved > capacity || cost < 0
     ) malformed()
 
+    val slots = if (data.containsKey("timeSlots")) {
+        val raw = data["timeSlots"] as? List<*> ?: malformed()
+        if (raw.size !in 1..MAX_ACTIVITY_TIME_SLOTS) malformed()
+        val terms = raw.map {
+            val item = it as? Map<*, *> ?: malformed()
+            if (item.keys != setOf("id", "startsAt", "endsAt")) malformed()
+            val slotId = (item["id"] as? String)?.takeIf(::validCatalogId) ?: malformed()
+            val slotStart = (item["startsAt"] as? Timestamp)?.toInstant() ?: malformed()
+            val slotEnd = (item["endsAt"] as? Timestamp)?.toInstant() ?: malformed()
+            if (slotStart >= slotEnd) malformed()
+            ActivityTimeSlot(slotId, slotStart, slotEnd)
+        }
+        if (terms.map { it.id }.toSet().size != terms.size ||
+            terms.zipWithNext().any { (first, second) -> first.endsAt > second.startsAt } ||
+            terms.first().startsAt != startsAt || terms.last().endsAt != endsAt
+        ) malformed()
+        terms
+    } else emptyList()
+
     return PromoActivity(
         id = id, schoolId = schoolId, authorId = authorId, title = text("title"),
         description = text("description"), type = type, startsAt = startsAt, endsAt = endsAt,
         location = text("location"), capacity = capacity, costMinorUnits = cost,
         status = status, createdAt = createdAt, updatedAt = updatedAt, visitCount = visits,
-        reservedSeatCount = reserved
+        reservedSeatCount = reserved, timeSlots = slots
     )
 }
 

@@ -84,6 +84,11 @@ internal class ActivityFeedViewModel(
         }
     }
 
+    fun refresh() {
+        request?.cancel()
+        loadPage(append = false)
+    }
+
     fun retry() {
         if (request?.isActive == true) return
         loadPage(append = cursor != null)

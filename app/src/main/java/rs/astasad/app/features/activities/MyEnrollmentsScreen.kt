@@ -21,7 +21,7 @@ import rs.astasad.app.data.model.EnrollmentStatus
 import rs.astasad.app.ui.components.AstaButton
 import rs.astasad.app.ui.components.AstaCard
 import rs.astasad.app.ui.components.AstaErrorMessage
-import rs.astasad.app.ui.components.activitySchedule
+import rs.astasad.app.ui.components.activityScheduleSummary
 import rs.astasad.app.ui.theme.AstaDimens
 import rs.astasad.app.ui.theme.AstaTheme
 
@@ -44,7 +44,7 @@ internal fun MyEnrollmentsScreen(
                     style = MaterialTheme.typography.titleMedium
                 )
                 if (row.activity != null) {
-                    Text(activitySchedule(row.activity.startsAt, row.activity.endsAt), style = MaterialTheme.typography.bodyMedium)
+                    Text(activityScheduleSummary(row.activity), style = MaterialTheme.typography.bodyMedium)
                     Text(row.schoolName ?: stringResource(R.string.activity_school_unavailable), style = MaterialTheme.typography.bodyMedium)
                 }
                 Text(stringResource(row.enrollment.status.enrollmentStatusLabel()), style = MaterialTheme.typography.bodyMedium)

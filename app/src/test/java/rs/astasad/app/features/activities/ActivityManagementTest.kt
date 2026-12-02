@@ -25,6 +25,8 @@ import rs.astasad.app.data.demo.FakeActivityRepository
 import rs.astasad.app.data.demo.FakeSchoolRepository
 import rs.astasad.app.data.model.AccountStatus
 import rs.astasad.app.data.model.ActivityStatus
+import rs.astasad.app.data.model.ActivityTimeSlot
+import rs.astasad.app.data.model.scheduledTerms
 import rs.astasad.app.data.model.PromoActivity
 import rs.astasad.app.data.model.UserProfile
 import rs.astasad.app.data.model.UserRole
@@ -47,6 +49,7 @@ class ActivityManagementTest {
     )
     private var current: PromoActivity? = original
     private var update: suspend () -> Unit = {}
+    private val scheduleWrites = mutableListOf<Pair<List<ActivityTimeSlot>, Instant>>()
     private val writes = mutableListOf<Pair<ActivityDetails, Instant?>>()
     private val transitions = mutableListOf<Pair<ActivityStatus, Instant?>>()
     private val queries = mutableListOf<Pair<ActivityFilter, ActivityCursor?>>()
@@ -57,6 +60,15 @@ class ActivityManagementTest {
         override suspend fun updateActivity(activityId: String, details: ActivityDetails, expectedUpdatedAt: Instant?) {
             writes += details to expectedUpdatedAt
             update()
+        }
+        override suspend fun updateActivitySchedule(
+            activityId: String, slots: List<ActivityTimeSlot>, expectedUpdatedAt: Instant
+        ) {
+            scheduleWrites += slots to expectedUpdatedAt
+            update()
+            current = current?.copy(
+                timeSlots = slots, startsAt = slots.first().startsAt, endsAt = slots.last().endsAt, updatedAt = now
+            )
         }
         override suspend fun cancelActivity(activityId: String, expectedUpdatedAt: Instant?) {
             transitions += ActivityStatus.CANCELLED to expectedUpdatedAt
@@ -157,6 +169,58 @@ class ActivityManagementTest {
         runCurrent()
         assertEquals("Promena na serveru", model.state.value.form.title)
         assertFalse(model.state.value.needsReload)
+    }
+
+    @Test
+    fun editsAndRemovesTermsByStableIdWithoutRemovingTheOnlyTerm() = runTest {
+        val model = edit()
+        runCurrent()
+        val first = original.scheduledTerms().single()
+        model.removeTerm(first)
+        assertTrue(scheduleWrites.isEmpty())
+
+        model.openTerm(null)
+        model.changeTerm("08.12.2026. 10:00", "08.12.2026. 11:00")
+        model.saveTerm()
+        model.saveTerm()
+        runCurrent()
+        val (added, revision) = scheduleWrites.single()
+        assertEquals(original.updatedAt, revision)
+        assertEquals(first, added.first())
+        val second = added.last()
+        assertTrue(model.state.value.scheduleSaved)
+
+        model.openTerm(second)
+        model.changeTerm("08.12.2026. 10:30", "08.12.2026. 11:30")
+        model.saveTerm()
+        runCurrent()
+        val edited = scheduleWrites.last().first.last()
+        assertEquals(second.id, edited.id)
+        assertEquals(now, scheduleWrites.last().second)
+        model.removeTerm(edited)
+        runCurrent()
+        assertEquals(listOf(first), current?.timeSlots)
+        assertEquals(original.reservedSeatCount, current?.reservedSeatCount)
+    }
+
+    @Test
+    fun blocksOverlapAndRequiresReloadBeforeRetryingAnUncertainScheduleWrite() = runTest {
+        val model = edit()
+        runCurrent()
+        model.openTerm(null)
+        model.changeTerm("08.12.2026. 09:00", "08.12.2026. 09:30")
+        model.saveTerm()
+        assertEquals(R.string.activity_slots_overlap, model.state.value.scheduleDraft?.endError)
+        assertTrue(scheduleWrites.isEmpty())
+
+        update = { throw ActivityFailure(Reason.UNAVAILABLE) }
+        model.changeTerm("08.12.2026. 10:00", "08.12.2026. 11:00")
+        model.saveTerm()
+        runCurrent()
+        assertTrue(model.state.value.needsReload)
+        model.openTerm(null)
+        assertNull(model.state.value.scheduleDraft)
+        assertEquals(1, scheduleWrites.size)
     }
 
     @Test
