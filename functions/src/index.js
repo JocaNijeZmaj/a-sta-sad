@@ -18,3 +18,6 @@ export const createPrivilegedAccount = onCall((request) =>
 
 export const updateManagedIdentity = onCall((request) =>
   localAccounts().updateManagedIdentity(request.auth?.uid, request.data));
+
+export const deleteCatalogEntry = onCall((request) =>
+  localAccounts().deleteCatalogEntry(request.auth?.uid, request.data));

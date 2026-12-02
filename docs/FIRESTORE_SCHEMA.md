@@ -1,6 +1,6 @@
 # Firestore schema
 
-This is the FB-04 storage and query contract for the nine top-level collections. It maps to the CORE-04 Kotlin models and specifies what future repositories, trusted operations, and Security Rules must enforce. The checked-in `firestore.rules` currently denies all client reads and writes. Index definitions grant no access and have not been deployed.
+This is the FB-04 storage and query contract for the nine top-level collections. It maps to the CORE-04 Kotlin models. FB-09 adds local client rules for users, schools, and programs. FB-12 adds rules for activities. The other collections still deny all client access. Index definitions grant no access.
 
 ## Field and timestamp conventions
 
@@ -29,7 +29,7 @@ This is the FB-04 storage and query contract for the nine top-level collections.
 | `answerVotes` / `AnswerVote` | `answerId`, `userId` (string); `value` (integer, exactly `1`); `createdAt` (timestamp) | None | Presence represents one upvote. Removal deletes the document, and adding again creates a new vote with a new `createdAt`. |
 | `reports` / `ContentReport` | `reporterId`, `targetType`, `targetId`, `reason`, `status` (string); `createdAt`, `updatedAt` (timestamp) | None | `OPEN`. Submission has no effect on target visibility. |
 
-Firestore `activities.cost` maps to Kotlin `costMinorUnits: Long` and holds RSD minor units. `capacity` and `visitCount` map to Kotlin `Int`. Activity types are `FAIR`, `SCHOOL_TOUR`, and `WORKSHOP`. Report target types are `QUESTION` and `ANSWER`. Store tags trimmed and case-folded consistently with query inputs. The three counters and `updatedAt` on users and reports are storage-only fields in this contract.
+Firestore `activities.cost` maps to Kotlin `costMinorUnits: Long` and holds RSD minor units. `capacity`, `visitCount`, and `reservedSeatCount` map to Kotlin `Int`. ACT-01 uses the read-only reservation count to display available seats for upcoming activities. Activity types are `FAIR`, `SCHOOL_TOUR`, and `WORKSHOP`. Report target types are `QUESTION` and `ANSWER`. Store tags trimmed and case-folded consistently with query inputs. `publishedAnswerCount`, `upvoteCount`, and `updatedAt` on users and reports are storage-only fields in this contract.
 
 ## Status transitions
 
@@ -72,6 +72,32 @@ All active roles may read the authorized catalog, published activities, and visi
 
 The three counters are nonnegative backend-owned integers. Future client-facing write rules must reject direct edits to them. Updating records and counters together avoids capacity races and count drift. Repository interfaces describe operations and do not implement these checks.
 
+## FB-09 client permissions
+
+| Caller | User profiles | Schools and programs |
+| --- | --- | --- |
+| Active admin with a valid profile | Get or list all profiles. Edit own display name and phone. | Get, list, create, and edit. Delete through the trusted catalog callable. |
+| Active professor, student, or high-school student with a valid profile | Get own profile and edit own display name and phone. | Get and list across schools. FB-12 scopes professor activity management to the assigned school. |
+| Banned account | Get own well-formed profile, including status. | Denied. |
+| Signed out or missing/malformed caller profile | Denied. | Denied. |
+
+Authorization uses the Auth UID and the current Firestore profile. Every protected operation checks the caller's profile fields and status. A supplied school must exist. A supplied program must exist and match the supplied school when both IDs are present. Professors require a school. An owner with a structurally valid profile may still get it if an assignment is stale, so the app can inspect its status. This read returns the whole profile because Firestore rules authorize reads at document level. Admins can also inspect malformed target profiles for account management.
+
+Self-edits require a nonempty display name up to 100 characters and permit a string, null, or absent phone. They must use a server timestamp for `updatedAt`. Users cannot create or delete profiles or directly change privileged fields, including another user's role, status, or assignments. Catalog writes require the documented fields, string types, nonempty required text, and server audit timestamps. Edits preserve `createdAt` and a program's original `schoolId`.
+
+The emulator-only `deleteCatalogEntry` callable checks active admin authorization and queries incoming references in the same transaction as deletion. For a school it checks programs, users, activities, and questions. For a program it checks assigned users. Direct client deletes are denied because Rules cannot query for incoming references. Future trusted writers that add references must check the parent in the same transaction as the write.
+
+### Local verification
+
+Use Node.js 22 and a Firebase-supported JDK. From the repository root, with the emulator ports free:
+
+```sh
+npm install --prefix functions/test/rules --no-package-lock
+npm exec --yes --package=firebase-tools -- firebase emulators:exec --only firestore --project demo-asta-sad-fb09 "npm --prefix functions/test/rules test"
+```
+
+The suite uses Firebase Rules Unit Testing with isolated data and covers all four roles, forged role claims, missing and banned profiles, school and program validation, and the default-deny boundary. The existing [backend emulator suite](PRIVILEGED_ROLES.md#tests-and-current-limitations) exercises trusted deletes and privileged identity operations. The [seed regression](EMULATOR_SEED.md#isolated-regression-test) checks fixture provisioning and Auth sign-ins. Use the [Android login/logout steps](../README.md#test-login-and-logout-locally) for an app smoke test. The Emulator Suite data browser has operator access and is useful for inspecting documents; run the client suite to verify permission denials.
+
 ## MVP queries and indexes
 
 All queries below are collection-scoped. Equality keys are listed first in each composite index. `↑` is ascending, `↓` is descending, and `ARRAY` is `arrayConfig: CONTAINS`. Add document ID as the final order field, in the direction of the last explicit sort. Firestore's implicit `__name__` index field already uses that direction. [Firestore index ordering](https://firebase.google.com/docs/firestore/query-data/index-overview#default_ordering_and_the_name_field)
@@ -99,9 +125,110 @@ Activity date bounds use `startsAt >= startsFrom` and `startsAt < startsBefore` 
 
 ### Pagination and search
 
-Use `limit(25)` for ordered lists. Start the next page after the last fetched document in the identical filter and sort scope. Use the document snapshot or the full sort tuple including document ID. Reset the cursor when filters change, and deduplicate by ID when mutable sort keys move documents between pages. The current `List`-returning interfaces support the initial bounded page. When a feature needs more pages, add a Firebase-independent cursor to its contract. [Firestore query cursors](https://firebase.google.com/docs/firestore/query-data/query-cursors)
+Use up to 25 server rows per ordered page. Start the next page after the last row consumed before local filtering, in the identical server filter and sort scope. Use the document snapshot or the full sort tuple including document ID. Reset the cursor when the server scope changes, and deduplicate by ID when mutable sort keys move documents between pages. Activity lists can use the cursor contract described below. Other `List`-returning interfaces support the initial bounded page. [Firestore query cursors](https://firebase.google.com/docs/firestore/query-data/query-cursors)
 
 MVP text search is case-insensitive local matching over **currently loaded, authorized results only**. An empty result means no match in those results, not in the entire database. School, type, date, and tag filters still run server-side. If further pages are loaded, advance from the last fetched document even when local text filtering hides it. The documented queries do not implement database-wide full-text or arbitrary substring search.
+
+## FB-10 school and program repositories
+
+`FirebaseSchoolRepository(context)` and `FirebaseProgramRepository(context)` implement the existing catalog interfaces. Lists fetch the first 25 server results ordered by school name or program title, then document ID. Program lists filter by the exact school document ID. An absent document returns null. A returned row with missing or wrongly typed data raises `CatalogFailure` with its document ID. Firestore excludes rows missing the sort field from ordered queries. Local search can filter the returned page when ID-05 adds a catalog screen.
+
+Creates and edits use Firestore server timestamps. An edit preserves the creation timestamp and a program's original school ID. Deletion calls the existing `deleteCatalogEntry` function with a Firebase Auth ID token and leaves reference checks to the backend. The current callable runs locally, so release and cloud-routed debug builds report `DELETE_UNAVAILABLE`. If creation succeeds but the read-back fails, `CREATED_RESULT_UNAVAILABLE` includes the committed document ID for reloading.
+
+### Verify with seeded emulators
+
+Use a fresh local session and start all three emulators from the repository root:
+
+```sh
+npm ci --prefix functions
+npm exec --yes --package=firebase-tools -- firebase emulators:start --only auth,firestore,functions --project a-sta-sad-dev
+```
+
+In another terminal, choose a disposable local seed password and seed the running emulators:
+
+```sh
+read -rs FB05_EMULATOR_PASSWORD; export FB05_EMULATOR_PASSWORD
+FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npm --prefix functions run seed -- --project a-sta-sad-dev --bootstrap-uid fb05-admin-01
+```
+
+With the [Android debug Firebase setup](../README.md#3-configure-firebase-for-local-development) and an Android emulator attached, run the opt-in test. Use the disposable seed password in the instrumentation argument.
+
+```sh
+./gradlew :app:connectedDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.class=rs.astasad.app.data.repository.firebase.FirebaseCatalogEmulatorTest \
+  -Pandroid.testInstrumentationRunnerArguments.fb10CatalogEmulator=true \
+  "-Pandroid.testInstrumentationRunnerArguments.fb10SeedPassword=$FB05_EMULATOR_PASSWORD"
+```
+
+This checks seeded list and detail reads, missing records, non-admin denials, admin writes, and a school deletion blocked by its program. The Kotlin unit tests cover malformed documents. Run the [trusted backend regression](PRIVILEGED_ROLES.md#tests-and-current-limitations) separately with the emulator ports free.
+
+## FB-11 activity repository
+
+`FirebaseActivityRepository(context)` implements the existing `ActivityRepository`. Legacy lists return the first page in ascending `startsAt` and document-ID order. A null status defaults to `PUBLISHED`. Managers can explicitly request another status within the FB-12 read policy. The query applies exact school and type filters and an inclusive lower and exclusive upper start-time bound. Direct detail reads need no composite index.
+
+`startsFrom = now` selects activities that start from now. `startsBefore = now` selects earlier starts and can include ongoing activities. Use `endsAt` to identify finished activities within the loaded page. A database-wide finished-events filter would need an end-time query contract and its own index review. Date bounds account for Firestore's microsecond storage precision. [Firestore date and time type](https://firebase.google.com/docs/firestore/manage-data/data-types)
+
+Text search matches title and description case-insensitively within the loaded page. A missing detail returns null when the caller may read it. Malformed rows that Firestore returns raise a typed error with the document ID. Firestore excludes rows missing a field required by the query.
+
+Creates use the Auth UID, the professor's assigned school from their own server profile or an admin-selected school, `PUBLISHED`, zero initial reservations, and server audit timestamps. An edit sends only form fields and `updatedAt`. It checks the stored reservation count before lowering capacity and leaves all counters, ownership, and `createdAt` intact. Cancellation sets `CANCELLED`; removal sets `REMOVED` and retains the document and its historical references. Repeating the same status transition leaves audit timestamps intact.
+
+One activity stores one `startsAt`/`endsAt` interval and one capacity. ACT-05 supports editing that occurrence. For professor CRUD of several independently bookable times within one activity, a follow-up needs stable slot IDs, a parent activity reference, and each slot's own interval, capacity, status, and reservation count. Enrollment references, uniqueness, and capacity transactions must become slot-aware. The follow-up also needs school-scoped slot permissions and a plan to move existing single-occurrence activities and enrollments.
+
+### ACT-05 activity management
+
+The dashboard management list requests one status at a time using the existing `status` / `startsAt` index in descending order. Professor queries also include their verified `schoolId` and use the corresponding school-scoped index. The period selector compares `endsAt` with the current time within the pages loaded so far. An activity ending exactly now counts as finished, and **Učitaj još** advances the Firestore cursor.
+
+The edit screen passes its loaded `updatedAt` as a revision for edits, cancellations, and removals. The repository reads the current manager profile and activity inside the transaction and checks the revision before writing. Status transitions preserve the activity and its enrollment references. The future enrollment transaction must require `PUBLISHED` at commit time so that cancelled and removed activities cannot accept new enrollments.
+
+### Verify FB-11 locally
+
+Run the seeded data and query checks with a fresh isolated project. This Admin SDK test verifies fixture data and query shapes. The FB-12 client tests separately verify authorization.
+
+```sh
+npm ci --prefix functions
+npm exec --yes --package=firebase-tools -- firebase emulators:exec --only auth,firestore --project demo-asta-sad-fb05 "npm --prefix functions run test:activities"
+```
+
+## FB-12 activity permissions
+
+- All active roles can read published activities across schools. Active admins can also read every other status. Active professors can read all statuses at their assigned school. Banned, signed-out, and missing or invalid profiles are denied. The verified Auth UID and its live Firestore profile determine access.
+- Use `status == PUBLISHED` for the shared feed. For a professor's cancelled or removed list, supply the assigned `schoolId` together with the requested `status`. An unscoped professor query for an unpublished status is denied even when it would return no rows. An admin can omit the school filter. The existing FB-11 query shapes and indexes support these calls. Firestore can deny a missing detail read when its fields are needed to prove access. A direct admin read of an absent record returns null.
+- Creation requires an active admin or the school's active professor, an existing school, an author matching the Auth UID, `PUBLISHED`, zero reservations, and server audit timestamps. Client creation omits `visitCount`. Rules validate required fields, activity type, nonblank text, chronological dates, positive integer capacity, and nonnegative integer cost.
+- Only admins and owning-school professors can edit. School, author, `createdAt`, reservation count, and visit count are immutable in client writes. Capacity must cover existing reservations. Form edits and status transitions use separate writes with server `updatedAt`. Removal sets terminal `REMOVED`, retains references, and is the only client deletion path. Client hard deletes are denied for all roles.
+
+### Verify FB-12 locally
+
+Keep the emulator ports free and run each isolated suite from the repository root:
+
+```sh
+npm install --prefix functions/test/rules --no-package-lock
+npm exec --yes --package=firebase-tools -- firebase emulators:exec --only firestore --project demo-asta-sad-fb12 "npm --prefix functions/test/rules run test:activities"
+npm exec --yes --package=firebase-tools -- firebase emulators:exec --only firestore --project demo-asta-sad-fb09 "npm --prefix functions/test/rules test"
+npm exec --yes --package=firebase-tools -- firebase emulators:exec --only auth,firestore,functions --project demo-asta-sad-fb07 "npm --prefix functions test"
+```
+
+For the Android regression, [start and seed the local app emulators](EMULATOR_SEED.md#start-and-seed) with the debug client configuration, attach an Android emulator, and use the disposable seed password:
+
+```sh
+./gradlew :app:connectedDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.class=rs.astasad.app.data.repository.firebase.FirebaseActivityEmulatorTest \
+  -Pandroid.testInstrumentationRunnerArguments.fb12ActivityEmulator=true \
+  "-Pandroid.testInstrumentationRunnerArguments.fb12SeedPassword=$FB05_EMULATOR_PASSWORD"
+```
+
+The Debug test exercises seeded reads and writes through the real repository with all four roles. It soft-removes its test entries. The local Firestore emulator does not enforce composite index requirements. The FB-11 Node suite separately checks the checked-in index definitions.
+
+## ACT-02 activity feed search and pages
+
+The shared feed always passes `status = PUBLISHED`. School and type filters run on Firestore. Results sort by `startsAt` and document ID in the selected direction. The descending shapes use four additional indexes with `startsAt ↓` and the same equality fields as the four ascending activity feed indexes above. The repository fetches up to 26 documents to return 25 rows and detect the next page. **Učitaj još** advances the cursor after the last of those 25 rows. Changing the school, type, or sort restarts that query.
+
+Search and event-time filters apply to the loaded rows. The UI shows the number of matching loaded activities and offers **Učitaj još** even when there are zero matches so far. Search matches title and description case-insensitively after trimming input. **Završene aktivnosti** includes rows with `endsAt <= now`. **Predstojeće i u toku** includes rows with `endsAt > now`, including ongoing events. The school picker uses the first catalog page plus schools discovered in loaded feed rows. No full-text service is needed.
+
+## ACT-03 activity details
+
+The guarded detail destination passes a document ID and fetches it through `ActivityRepository.getActivity`. It uses the organizing school's catalog name and can show the viewer's own display name when they authored the activity. Other organizer names require a trusted display-name projection. Detail loading reads no user directory or participant records.
+
+Seat counts are a snapshot. When the reservation count is unavailable, the screen shows unknown reservations and capacity remaining. The student enrollment hint uses status, start time, and seat count. Confirming eligibility and creating an enrollment belong to the trusted enrollment operation.
 
 ## Kotlin alignment and verification limits
 

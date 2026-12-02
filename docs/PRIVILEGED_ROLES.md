@@ -1,6 +1,6 @@
 # Privileged roles and local admin bootstrap
 
-FB-07 implements local, server-side account management. Firebase Auth supplies the verified caller UID. Firestore `users/{uid}` is the sole source of `role`, `status`, and `schoolId`. An email address is contact information, never evidence of a role. The checked-in Firestore rules still deny all client access.
+FB-07 implements local, server-side account management. Firebase Auth supplies the verified caller UID. Firestore `users/{uid}` is the sole source of `role`, `status`, and `schoolId`. An email address is contact information, never evidence of a role. FB-09 defines [client and catalog permissions](FIRESTORE_SCHEMA.md#fb-09-client-permissions).
 
 ## Trust boundary
 
@@ -57,6 +57,6 @@ npm exec --yes --package=node@22 --package=firebase-tools -- firebase emulators:
   --only auth,firestore,functions --project demo-asta-sad-fb07 "npm --prefix functions test"
 ```
 
-Use the existing [Android login/logout procedure](../README.md#test-login-and-logout-locally) with the `a-sta-sad-dev` emulator project for the app regression check. The app has no client integration for these callables. Auth sign-in works independently of Firestore roles, and ID-03 will add role-aware navigation. FB-09 will define which Firestore profile reads and edits clients can perform. No client access is enabled by this work.
+Use the existing [Android login/logout procedure](../README.md#test-login-and-logout-locally) with the `a-sta-sad-dev` emulator project for the app regression check. Auth sign-in works independently of Firestore roles. Android integration with these callables and role-aware navigation are later work.
 
 Local emulator development needs no Blaze billing. A future Cloud Functions deployment would require Blaze and review of runtime IAM, disabled-account reconciliation, onboarding, auditing, and cloud verification. These handlers intentionally reject non-emulator execution. [Cloud Functions billing and local development](https://firebase.google.com/docs/functions/faq-and-troubleshooting)

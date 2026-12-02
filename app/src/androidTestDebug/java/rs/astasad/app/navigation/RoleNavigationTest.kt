@@ -1,0 +1,399 @@
+package rs.astasad.app.navigation
+
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.time.Instant
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import rs.astasad.app.R
+import rs.astasad.app.data.demo.DemoData
+import rs.astasad.app.data.demo.FakeActivityRepository
+import rs.astasad.app.data.demo.FakeSchoolRepository
+import rs.astasad.app.data.model.AccountStatus
+import rs.astasad.app.data.model.ActivityStatus
+import rs.astasad.app.data.model.PromoActivity
+import rs.astasad.app.data.model.UserProfile
+import rs.astasad.app.data.model.UserRole
+import rs.astasad.app.data.repository.AuthRepository
+import rs.astasad.app.data.repository.ActivityCursor
+import rs.astasad.app.data.repository.ActivityDetails
+import rs.astasad.app.data.repository.ActivityFilter
+import rs.astasad.app.data.repository.ActivityOrder
+import rs.astasad.app.data.repository.ActivityPage
+import rs.astasad.app.data.repository.ActivityRepository
+import rs.astasad.app.data.repository.ProfileObservation
+import rs.astasad.app.data.repository.SessionProfileRepository
+import rs.astasad.app.features.auth.AuthViewModel
+import rs.astasad.app.features.auth.ProfileSessionViewModel
+import rs.astasad.app.features.activities.ActivityCreateViewModel
+import rs.astasad.app.features.activities.ActivityEditViewModel
+import rs.astasad.app.features.activities.ActivityManagementViewModel
+import rs.astasad.app.features.activities.ActivityFeedViewModel
+import rs.astasad.app.features.activities.ActivityDetailViewModel
+import rs.astasad.app.ui.theme.AstaTheme
+
+@RunWith(AndroidJUnit4::class)
+class RoleNavigationTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private val auth = FakeAuth()
+    private val profiles = FakeProfiles()
+    private val detailRequests = mutableListOf<String>()
+    private val editedActivities = mutableMapOf<String, PromoActivity>()
+    private var createdActivity: PromoActivity? = null
+    private lateinit var authViewModel: AuthViewModel
+    private lateinit var profileViewModel: ProfileSessionViewModel
+
+    @After
+    fun closeViewModels() {
+        if (::authViewModel.isInitialized) authViewModel.viewModelScope.cancel()
+        if (::profileViewModel.isInitialized) profileViewModel.viewModelScope.cancel()
+    }
+
+    @Test
+    fun eachRestoredRoleGetsItsDashboardAndTheSharedTabs() {
+        render()
+        waitFor(R.string.auth_sign_in)
+        for ((role, title) in listOf(
+            UserRole.ADMIN to R.string.admin_dashboard_title,
+            UserRole.PROFESSOR to R.string.professor_dashboard_title,
+            UserRole.STUDENT to R.string.student_dashboard_title,
+            UserRole.HIGHSCHOOL_STUDENT to R.string.high_school_dashboard_title
+        )) {
+            val profile = setProfile(role)
+            auth.uid.value = profile.id
+            waitFor(title)
+            if (role == UserRole.ADMIN || role == UserRole.PROFESSOR) {
+                node(R.string.activity_create_title).assertIsDisplayed()
+                node(R.string.activity_manage_title).assertIsDisplayed()
+            } else {
+                node(R.string.activity_create_title).assertDoesNotExist()
+                node(R.string.activity_manage_title).assertDoesNotExist()
+            }
+            node(R.string.nav_activities).performClick()
+            val activity = DemoData.publishedActivities.first()
+            openActivity(activity)
+            if (role == UserRole.ADMIN || role == UserRole.PROFESSOR) {
+                scrollTo(text(R.string.activity_detail_edit))
+                node(R.string.activity_detail_edit).performClick()
+                waitFor(R.string.activity_create_name)
+                compose.onNodeWithContentDescription(text(R.string.nav_back)).performClick()
+                waitFor(R.string.activity_detail_title)
+            } else {
+                node(R.string.activity_detail_edit).assertDoesNotExist()
+            }
+            compose.onNodeWithContentDescription(text(R.string.nav_back)).performClick()
+            waitFor(R.string.nav_activities)
+            node(R.string.nav_forum).performClick()
+            waitFor(R.string.forum_title)
+            node(R.string.nav_profile).performClick()
+            waitFor(R.string.profile_title)
+            node(R.string.auth_sign_out).performClick()
+            waitFor(R.string.auth_sign_in)
+            node(R.string.nav_profile).assertDoesNotExist()
+        }
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        if (compose.activityRule.scenario.state == Lifecycle.State.RESUMED) {
+            node(R.string.profile_title).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun liveRoleChangeResetsTheStackAndBanRemovesAllTabs() {
+        val profile = setProfile(UserRole.ADMIN)
+        auth.uid.value = profile.id
+        render()
+        waitFor(R.string.admin_dashboard_title)
+        node(R.string.nav_forum).performClick()
+        waitFor(R.string.forum_title)
+        profiles.observation.value = ProfileObservation.Verified(profile.copy(role = UserRole.STUDENT))
+        waitFor(R.string.student_dashboard_title)
+        node(R.string.forum_title).assertDoesNotExist()
+        node(R.string.nav_activities).performClick()
+        openActivity(DemoData.publishedActivities.first())
+        profiles.observation.value = ProfileObservation.Verified(profile.copy(status = AccountStatus.BANNED))
+        waitFor(R.string.session_profile_banned)
+        node(R.string.activity_detail_title).assertDoesNotExist()
+        node(R.string.nav_dashboard).assertDoesNotExist()
+        node(R.string.nav_activities).assertDoesNotExist()
+        node(R.string.auth_sign_out).performClick()
+        waitFor(R.string.auth_sign_in)
+    }
+
+    @Test
+    fun backFromDetailsKeepsSearchAndScrollAndLogoutClosesDetails() {
+        val profile = setProfile(UserRole.STUDENT)
+        auth.uid.value = profile.id
+        render()
+        waitFor(R.string.student_dashboard_title)
+        node(R.string.nav_activities).performClick()
+        waitForText(DemoData.publishedActivities.first().title)
+        compose.onNode(hasSetTextAction()).performTextInput("  ")
+        waitFor(R.string.activities_reset_filters)
+        val last = DemoData.publishedActivities.last()
+        openActivity(last)
+        compose.onNodeWithContentDescription(text(R.string.nav_back)).performClick()
+        waitFor(R.string.nav_activities)
+        compose.onNodeWithText(last.title).assertIsDisplayed()
+        scrollTo(text(R.string.activities_reset_filters))
+        node(R.string.activities_reset_filters).assertIsDisplayed()
+        openActivity(last)
+        auth.uid.value = null
+        waitFor(R.string.auth_sign_in)
+        node(R.string.activity_detail_title).assertDoesNotExist()
+        node(R.string.nav_activities).assertDoesNotExist()
+    }
+
+    @Test
+    fun adminPublicationOpensTheCreatedDetailAndBackSkipsTheForm() {
+        val profile = setProfile(UserRole.ADMIN)
+        auth.uid.value = profile.id
+        render()
+        waitFor(R.string.admin_dashboard_title)
+        node(R.string.activity_create_title).performClick()
+        waitFor(R.string.activity_create_name)
+        enter(R.string.activity_create_name, "Nova test radionica")
+        enter(R.string.activity_create_description, "Novi opis za objavu")
+        val typePicker = text(R.string.activity_create_choose, text(R.string.activity_create_type))
+        scrollTo(typePicker)
+        compose.onNodeWithText(typePicker).performClick()
+        node(R.string.activity_type_workshop).performClick()
+        val schoolPicker = text(R.string.activity_create_choose, text(R.string.activity_detail_school))
+        scrollTo(schoolPicker)
+        compose.onNodeWithText(schoolPicker).performClick()
+        val chosen = DemoData.schools.minBy { it.name }
+        compose.onNodeWithText(text(R.string.activity_create_school_option, chosen.name, chosen.city)).performClick()
+        enter(R.string.activity_create_start, "12.12.2026. 10:00")
+        enter(R.string.activity_create_end, "12.12.2026. 11:00")
+        enter(R.string.activity_detail_location, "Test sala")
+        enter(R.string.activity_detail_capacity, "20")
+        enter(R.string.activity_create_cost, "0")
+        scrollTo(text(R.string.activity_create_submit))
+        node(R.string.activity_create_submit).performClick()
+        waitFor(R.string.activity_detail_title)
+        node(R.string.activity_create_success).assertIsDisplayed()
+        waitForText("Nova test radionica")
+        compose.runOnIdle {
+            val created = checkNotNull(createdActivity)
+            assertEquals(created.id, detailRequests.last())
+            assertEquals(chosen.id, created.schoolId)
+        }
+        compose.onNodeWithContentDescription(text(R.string.nav_back)).performClick()
+        waitFor(R.string.admin_dashboard_title)
+        node(R.string.activity_create_name).assertDoesNotExist()
+    }
+
+    @Test
+    fun professorSchoolIsReadOnlyAndBanClosesTheForm() {
+        val profile = setProfile(UserRole.PROFESSOR)
+        auth.uid.value = profile.id
+        render()
+        waitFor(R.string.professor_dashboard_title)
+        node(R.string.activity_create_title).performClick()
+        val schoolName = DemoData.schools.first { it.id == profile.schoolId }.name
+        waitForText(schoolName)
+        node(R.string.activity_create_school_lookup).assertDoesNotExist()
+        profiles.observation.value = ProfileObservation.Verified(profile.copy(status = AccountStatus.BANNED))
+        waitFor(R.string.session_profile_banned)
+        node(R.string.activity_create_name).assertDoesNotExist()
+        node(R.string.activity_create_title).assertDoesNotExist()
+    }
+
+    @Test
+    fun missingAndInvalidProfilesKeepTheGraphClosed() {
+        auth.uid.value = "restricted"
+        profiles.observation.value = ProfileObservation.Missing
+        render()
+        waitFor(R.string.session_profile_missing)
+        node(R.string.auth_retry).assertIsDisplayed()
+        node(R.string.nav_dashboard).assertDoesNotExist()
+        profiles.observation.value = ProfileObservation.Invalid
+        waitFor(R.string.session_profile_invalid)
+        node(R.string.nav_dashboard).assertDoesNotExist()
+        node(R.string.auth_sign_out).performClick()
+        waitFor(R.string.auth_sign_in)
+    }
+
+    @Test
+    fun adminEditsCancelsAndRemovesFromManagement() {
+        val profile = setProfile(UserRole.ADMIN)
+        auth.uid.value = profile.id
+        render()
+        waitFor(R.string.admin_dashboard_title)
+        node(R.string.activity_manage_title).performClick()
+        val activity = DemoData.publishedActivities.maxBy { it.startsAt }
+        openActivity(activity)
+        openEdit()
+        val title = text(R.string.activity_create_name)
+        compose.onNode(hasSetTextAction() and hasText(title)).performTextReplacement("Izmenjena radionica")
+        scrollTo(text(R.string.activity_edit_save))
+        node(R.string.activity_edit_save).performClick()
+        waitFor(R.string.activity_edit_success)
+        waitForText("Izmenjena radionica")
+        openEdit()
+        scrollTo(text(R.string.activity_cancel_action))
+        node(R.string.activity_cancel_action).performClick()
+        node(R.string.activity_edit_keep).performClick()
+        compose.runOnIdle { assertEquals(ActivityStatus.PUBLISHED, editedActivities.getValue(activity.id).status) }
+        node(R.string.activity_cancel_action).performClick()
+        node(R.string.activity_edit_confirm).performClick()
+        waitFor(R.string.activity_cancelled_success)
+        openActivity(editedActivities.getValue(activity.id))
+        openEdit()
+        node(R.string.activity_cancel_action).assertDoesNotExist()
+        scrollTo(text(R.string.activity_remove_action))
+        node(R.string.activity_remove_action).performClick()
+        node(R.string.activity_edit_confirm).performClick()
+        waitFor(R.string.activity_removed_success)
+        openActivity(editedActivities.getValue(activity.id))
+        node(R.string.activity_detail_edit).assertDoesNotExist()
+    }
+
+    private fun openEdit() {
+        scrollTo(text(R.string.activity_detail_edit))
+        node(R.string.activity_detail_edit).performClick()
+        waitFor(R.string.activity_create_name)
+    }
+
+    private fun render() {
+        compose.runOnUiThread {
+            authViewModel = AuthViewModel(auth)
+            profileViewModel = ProfileSessionViewModel(authViewModel.session, profiles)
+        }
+        val fake = FakeActivityRepository()
+        val activities = object : ActivityRepository by fake {
+            override suspend fun getActivity(activityId: String): PromoActivity? {
+                detailRequests += activityId
+                return editedActivities[activityId] ?: createdActivity?.takeIf { it.id == activityId }
+                    ?: fake.getActivity(activityId)
+            }
+            override suspend fun listActivityPage(
+                filter: ActivityFilter, order: ActivityOrder, after: ActivityCursor?
+            ): ActivityPage {
+                val page = fake.listActivityPage(filter, order, after)
+                if (editedActivities.isEmpty() || after != null) return page
+                val updated = editedActivities.values.filter {
+                    it.status == filter.status && (filter.schoolId == null || it.schoolId == filter.schoolId)
+                }
+                return page.copy(activities = page.activities.filterNot { it.id in editedActivities } + updated)
+            }
+            override suspend fun updateActivity(activityId: String, details: ActivityDetails, expectedUpdatedAt: Instant?) {
+                val current = checkNotNull(getActivity(activityId))
+                editedActivities[activityId] = current.copy(title = details.title, updatedAt = current.updatedAt.plusSeconds(1))
+            }
+            override suspend fun cancelActivity(activityId: String, expectedUpdatedAt: Instant?) {
+                val current = checkNotNull(getActivity(activityId))
+                editedActivities[activityId] = current.copy(status = ActivityStatus.CANCELLED, updatedAt = current.updatedAt.plusSeconds(1))
+            }
+            override suspend fun removeActivity(activityId: String, expectedUpdatedAt: Instant?) {
+                val current = checkNotNull(getActivity(activityId))
+                editedActivities[activityId] = current.copy(status = ActivityStatus.REMOVED, updatedAt = current.updatedAt.plusSeconds(1))
+            }
+            override suspend fun createActivity(details: ActivityDetails, targetSchoolId: String?): PromoActivity {
+                val viewer = (profiles.observation.value as ProfileObservation.Verified).profile
+                return PromoActivity(
+                    id = "fixture-created", schoolId = targetSchoolId ?: checkNotNull(viewer.schoolId),
+                    authorId = viewer.id, title = details.title, description = details.description, type = details.type,
+                    startsAt = details.startsAt, endsAt = details.endsAt, location = details.location,
+                    capacity = details.capacity, costMinorUnits = details.costMinorUnits, status = ActivityStatus.PUBLISHED,
+                    createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH, reservedSeatCount = 0
+                ).also { createdActivity = it }
+            }
+        }
+        val schools = FakeSchoolRepository()
+        val feedFactory = viewModelFactory {
+            initializer { ActivityFeedViewModel(activities, schools) }
+        }
+        compose.setContent {
+            AstaTheme {
+                AstaNavHost(
+                    authViewModel, profileViewModel, feedFactory,
+                    createActivityDetail = { id, viewer -> ActivityDetailViewModel(id, viewer, activities, schools) },
+                    createActivityForm = { viewer -> ActivityCreateViewModel(viewer, activities, schools) },
+                    editActivityForm = { id, viewer -> ActivityEditViewModel(id, viewer, activities, schools) },
+                    manageActivities = { viewer, status -> ActivityManagementViewModel(viewer, status, activities, schools) }
+                )
+            }
+        }
+    }
+
+    private fun setProfile(role: UserRole): UserProfile {
+        val profile = UserProfile(
+            id = "fixture-${role.name}",
+            displayName = "Demo",
+            email = "demo@example.invalid",
+            role = role,
+            status = AccountStatus.ACTIVE,
+            createdAt = Instant.EPOCH,
+            schoolId = if (role == UserRole.PROFESSOR) DemoData.publishedActivities.first().schoolId else null
+        )
+        profiles.observation.value = ProfileObservation.Verified(profile)
+        return profile
+    }
+
+    private fun text(stringId: Int, vararg arguments: Any) =
+        InstrumentationRegistry.getInstrumentation().targetContext.getString(stringId, *arguments)
+
+    private fun node(stringId: Int) = compose.onNodeWithText(text(stringId))
+
+    private fun waitFor(stringId: Int) = waitForText(text(stringId))
+
+    private fun waitForText(label: String) {
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun scrollTo(label: String) {
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText(label))
+    }
+
+    private fun enter(labelId: Int, value: String) {
+        val label = text(labelId)
+        scrollTo(label)
+        compose.onNode(hasSetTextAction() and hasText(label)).performTextInput(value)
+    }
+
+    private fun openActivity(activity: PromoActivity) {
+        scrollTo(activity.title)
+        compose.onNodeWithText(activity.title).performClick()
+        waitFor(R.string.activity_detail_title)
+        waitForText(activity.description)
+        compose.runOnIdle { assertEquals(activity.id, detailRequests.last()) }
+    }
+
+    private class FakeAuth : AuthRepository {
+        val uid = MutableStateFlow<String?>(null)
+        override fun observeSession() = uid
+        override suspend fun signOut() { uid.value = null }
+        override suspend fun signIn(email: String, password: String) = error("Fixture supplies Auth state")
+        override suspend fun sendPasswordReset(email: String) = error("Outside ID-03")
+        override suspend fun registerHighSchoolStudent(displayName: String, email: String, password: String) =
+            error("Outside ID-03")
+    }
+
+    private class FakeProfiles : SessionProfileRepository {
+        val observation = MutableStateFlow<ProfileObservation>(ProfileObservation.Unverified)
+        override fun observeOwnProfile() = observation
+    }
+}

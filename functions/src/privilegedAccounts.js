@@ -1,9 +1,13 @@
-import { FieldValue } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 
 const privilegedRoles = new Set(['ADMIN', 'PROFESSOR', 'STUDENT']);
 const roles = new Set([...privilegedRoles, 'HIGHSCHOOL_STUDENT']);
 const accountStatuses = new Set(['ACTIVE', 'BANNED']);
+const catalogReferences = {
+  schools: ['users', 'programs', 'activities', 'questions'].map((collection) => ({ collection, field: 'schoolId' })),
+  programs: [{ collection: 'users', field: 'programId' }],
+};
 
 export const bootstrapMarkerPath = '_internal/adminBootstrap';
 
@@ -48,6 +52,27 @@ async function ensureSchool(db, transaction, schoolId) {
   }
 }
 
+async function requireCatalogAdmin(db, transaction, profile) {
+  requireAdmin(profile);
+  const { displayName, email, createdAt, updatedAt, schoolId, programId, phone, ...identity } = profile;
+  if (Object.keys(identity).some((key) => key !== 'role' && key !== 'status') ||
+      typeof displayName !== 'string' || !displayName.length || displayName.length > 100 ||
+      typeof email !== 'string' || !email.length || email.length > 254 ||
+      (phone != null && typeof phone !== 'string') ||
+      !(createdAt instanceof Timestamp) || !(updatedAt instanceof Timestamp) || updatedAt < createdAt) {
+    throw new HttpsError('permission-denied', 'The administrator profile is malformed.');
+  }
+  if (schoolId != null) await ensureSchool(db, transaction, docId(schoolId, 'administrator school ID'));
+  if (programId != null) {
+    const program = await transaction.get(db.collection('programs').doc(docId(programId, 'administrator program ID')));
+    const parent = docId(program.get('schoolId'), 'program school ID');
+    if (schoolId != null && schoolId !== parent) {
+      throw new HttpsError('permission-denied', 'The administrator program assignment is invalid.');
+    }
+    if (schoolId == null) await ensureSchool(db, transaction, parent);
+  }
+}
+
 function profileFor(account, role, schoolId) {
   const profile = {
     displayName: account.displayName || 'Administrator',
@@ -74,6 +99,30 @@ export function privilegedAccounts({ auth, db }) {
   }
 
   return {
+    async deleteCatalogEntry(callerUid, data) {
+      const caller = await requireCaller(callerUid);
+      requireFields(data, ['collection', 'id']);
+      const { collection, id } = data;
+      if (collection !== 'schools' && collection !== 'programs') {
+        throw new HttpsError('invalid-argument', 'Select schools or programs.');
+      }
+      const target = db.collection(collection).doc(docId(id, 'catalog ID'));
+      await db.runTransaction(async (transaction) => {
+        await requireCatalogAdmin(db, transaction, (await transaction.get(caller)).data());
+        if (!(await transaction.get(target)).exists) {
+          throw new HttpsError('not-found', 'The catalog entry does not exist.');
+        }
+        for (const reference of catalogReferences[collection]) {
+          const query = db.collection(reference.collection).where(reference.field, '==', id).limit(1);
+          if (!(await transaction.get(query)).empty) {
+            throw new HttpsError('failed-precondition', 'The catalog entry is still referenced.');
+          }
+        }
+        transaction.delete(target);
+      });
+      return { id };
+    },
+
     async bootstrapAdmin(uid) {
       const target = users.doc(docId(uid, 'Auth UID'));
       const account = await auth.getUser(uid);

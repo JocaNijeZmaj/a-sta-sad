@@ -45,7 +45,7 @@ The verifier reads the fixture documents and performs all 40 email/password sign
 
 The seed calls the existing FB-07 bootstrap with the explicitly selected fixture UID, then provisions the other privileged accounts through the FB-07 service. Both emulator endpoints must satisfy the existing loopback checks. The Functions emulator is optional for this seed because it calls the trusted service in-process.
 
-Firestore still denies Android client reads and writes. Use the Emulator Suite UI to inspect the data until FB-09 and the feature integrations land. The current app supports sign-in and sign-out with these accounts. Role-based routing and the full QA-03 walkthrough depend on later tasks.
+Use the Emulator Suite UI to inspect the seeded data. FB-09 enables authorized [profile and catalog access](FIRESTORE_SCHEMA.md#fb-09-client-permissions). The current app supports sign-in and sign-out with these accounts. Role-based routing and the full QA-03 walkthrough depend on later tasks.
 
 ## Isolated regression test
 

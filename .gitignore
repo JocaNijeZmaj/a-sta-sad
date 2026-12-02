@@ -14,6 +14,7 @@ local.properties
 /firebase-debug.log*
 /firestore-debug.log*
 /functions/node_modules/
+/functions/test/rules/node_modules/
 
 # macOS
 .DS_Store

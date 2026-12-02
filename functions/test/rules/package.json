@@ -1,0 +1,14 @@
+{
+  "name": "asta-firestore-rules-tests",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "22" },
+  "scripts": {
+    "test": "node --test firestore.test.js",
+    "test:activities": "node --test activities.test.js"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "5.0.0",
+    "firebase": "12.11.0"
+  }
+}

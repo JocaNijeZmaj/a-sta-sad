@@ -1,6 +1,178 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function roles() {
+      return ['ADMIN', 'PROFESSOR', 'STUDENT', 'HIGHSCHOOL_STUDENT'];
+    }
+
+    function documentId(value) {
+      return value is string && value.size() <= 1500 && value.matches('[^/]+')
+        && value != '.' && value != '..' && !value.matches('__.*__');
+    }
+
+    function nonempty(value) {
+      return value is string && value.size() > 0;
+    }
+
+    function optionalString(data, key) {
+      return data.get(key, null) == null || data[key] is string;
+    }
+
+    function schoolPath(schoolId) {
+      return /databases/$(database)/documents/schools/$(schoolId);
+    }
+
+    function userPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function validAudit(data) {
+      return data.createdAt is timestamp && data.updatedAt is timestamp
+        && data.updatedAt >= data.createdAt;
+    }
+
+    function validProfile(data) {
+      let schoolId = data.get('schoolId', null);
+      let programId = data.get('programId', null);
+      return data.keys().hasAll(['displayName', 'email', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['displayName', 'email', 'role', 'status', 'createdAt', 'updatedAt', 'schoolId', 'programId', 'phone'])
+        && nonempty(data.displayName) && data.displayName.size() <= 100
+        && nonempty(data.email) && data.email.size() <= 254
+        && data.role in roles() && data.status in ['ACTIVE', 'BANNED']
+        && (schoolId != null ? documentId(schoolId) : data.role != 'PROFESSOR')
+        && (programId == null || documentId(programId))
+        && optionalString(data, 'phone') && validAudit(data);
+    }
+
+    function validProgramAssignment(programId, schoolId) {
+      let program = get(/databases/$(database)/documents/programs/$(programId)).data;
+      return program != null && documentId(program.schoolId)
+        && (schoolId != null ? schoolId == program.schoolId : exists(schoolPath(program.schoolId)));
+    }
+
+    function activeProfile(data, allowedRoles) {
+      let schoolId = data.get('schoolId', null);
+      let programId = data.get('programId', null);
+      return validProfile(data) && data.status == 'ACTIVE' && data.role in allowedRoles
+        && (schoolId == null || exists(schoolPath(schoolId)))
+        && (programId == null || validProgramAssignment(programId, schoolId));
+    }
+
+    function callerHasRole(allowedRoles) {
+      return request.auth != null && exists(userPath(request.auth.uid))
+        && activeProfile(get(userPath(request.auth.uid)).data, allowedRoles);
+    }
+
+    function isAdmin() {
+      return callerHasRole(['ADMIN']);
+    }
+
+    function isCreationAudit() {
+      return request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function isUpdateAudit() {
+      return request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function validSchool(data) {
+      return data.keys().hasAll(['name', 'city', 'description', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'city', 'description', 'website', 'createdAt', 'updatedAt'])
+        && nonempty(data.name) && nonempty(data.city) && nonempty(data.description)
+        && optionalString(data, 'website') && validAudit(data);
+    }
+
+    function validProgram(data) {
+      return data.keys().hasAll(['schoolId', 'title', 'description', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['schoolId', 'title', 'description', 'createdAt', 'updatedAt'])
+        && documentId(data.schoolId) && nonempty(data.title) && nonempty(data.description)
+        && validAudit(data) && existsAfter(schoolPath(data.schoolId));
+    }
+
+    match /users/{uid} {
+      // A banned owner can still read their own status.
+      allow get: if isAdmin() || (isOwner(uid) && validProfile(resource.data));
+      allow list: if isAdmin();
+      allow update: if isOwner(uid) && activeProfile(resource.data, roles())
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'phone', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasAny(['displayName', 'phone'])
+        && validProfile(request.resource.data) && isUpdateAudit();
+    }
+
+    match /schools/{schoolId} {
+      allow read: if callerHasRole(roles());
+      allow create: if isAdmin() && validSchool(request.resource.data) && isCreationAudit();
+      allow update: if isAdmin() && validSchool(request.resource.data) && isUpdateAudit();
+      // Deletion requires the trusted backend to check incoming references.
+    }
+
+    match /programs/{programId} {
+      allow read: if callerHasRole(roles());
+      allow create: if isAdmin() && validProgram(request.resource.data) && isCreationAudit();
+      allow update: if isAdmin() && validProgram(request.resource.data) && isUpdateAudit()
+        && request.resource.data.schoolId == resource.data.schoolId;
+    }
+
+    match /activities/{activityId} {
+      function ownsActivitySchool(schoolId) {
+        return callerHasRole(['PROFESSOR'])
+          && get(userPath(request.auth.uid)).data.schoolId == schoolId;
+      }
+
+      function activityText(value) {
+        return value is string && value.matches('(?s).*[^\\s\\p{Z}].*');
+      }
+
+      function validActivity(data) {
+        let fields = ['schoolId', 'authorId', 'title', 'description', 'type', 'startsAt', 'endsAt',
+          'location', 'capacity', 'cost', 'reservedSeatCount', 'status', 'createdAt', 'updatedAt'];
+        let visits = data.get('visitCount', null);
+        return data.keys().hasAll(fields) && data.keys().hasOnly(fields.concat(['visitCount']))
+          && documentId(data.schoolId) && documentId(data.authorId)
+          && activityText(data.title) && activityText(data.description) && activityText(data.location)
+          && data.type in ['FAIR', 'SCHOOL_TOUR', 'WORKSHOP']
+          && data.startsAt is timestamp && data.endsAt is timestamp && data.startsAt < data.endsAt
+          && data.capacity is int && data.capacity > 0 && data.capacity <= 2147483647
+          && data.cost is int && data.cost >= 0
+          && data.reservedSeatCount is int && data.reservedSeatCount >= 0 && data.reservedSeatCount <= data.capacity
+          && (visits == null || (visits is int && visits >= 0 && visits <= 2147483647))
+          && data.status in ['PUBLISHED', 'CANCELLED', 'REMOVED']
+          && validAudit(data) && existsAfter(schoolPath(data.schoolId));
+      }
+
+      function validActivityEdit(before, after) {
+        let changed = after.diff(before).affectedKeys();
+        let formFields = ['title', 'description', 'type', 'startsAt', 'endsAt', 'location', 'capacity', 'cost'];
+        return before.status in ['PUBLISHED', 'CANCELLED'] &&
+          ((after.status == before.status && changed.hasOnly(formFields.concat(['updatedAt']))
+            && changed.hasAny(formFields))
+          || (changed.hasOnly(['status', 'updatedAt'])
+            && (after.status == 'REMOVED' || (before.status == 'PUBLISHED' && after.status == 'CANCELLED'))));
+      }
+
+      allow get, list: if isAdmin()
+        || (resource.data.status == 'PUBLISHED' && callerHasRole(roles()))
+        || ownsActivitySchool(resource.data.schoolId);
+
+      allow create: if (isAdmin() || ownsActivitySchool(request.resource.data.schoolId))
+        && validActivity(request.resource.data) && isCreationAudit()
+        && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.status == 'PUBLISHED'
+        && request.resource.data.reservedSeatCount == 0
+        && !request.resource.data.keys().hasAny(['visitCount']);
+
+      allow update: if (isAdmin() || ownsActivitySchool(resource.data.schoolId))
+        && validActivity(request.resource.data) && isUpdateAudit()
+        && validActivityEdit(resource.data, request.resource.data);
+      // Removal is a status update. The document remains for enrollment history.
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

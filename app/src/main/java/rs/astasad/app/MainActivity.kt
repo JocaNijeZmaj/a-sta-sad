@@ -9,8 +9,17 @@ import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import rs.astasad.app.data.repository.firebase.FirebaseActivityRepository
 import rs.astasad.app.data.repository.firebase.FirebaseAuthRepository
+import rs.astasad.app.data.repository.firebase.FirebaseSchoolRepository
+import rs.astasad.app.data.repository.firebase.FirestoreSessionProfileRepository
 import rs.astasad.app.features.auth.AuthViewModel
+import rs.astasad.app.features.auth.ProfileSessionViewModel
+import rs.astasad.app.features.activities.ActivityFeedViewModel
+import rs.astasad.app.features.activities.ActivityCreateViewModel
+import rs.astasad.app.features.activities.ActivityDetailViewModel
+import rs.astasad.app.features.activities.ActivityEditViewModel
+import rs.astasad.app.features.activities.ActivityManagementViewModel
 import rs.astasad.app.navigation.AstaNavHost
 import rs.astasad.app.ui.theme.AstaTheme
 
@@ -27,9 +36,31 @@ class MainActivity : ComponentActivity() {
             initializer { AuthViewModel(FirebaseAuthRepository(applicationContext)) }
         }
         val authViewModel = ViewModelProvider(this, factory)[AuthViewModel::class.java]
+        val profileFactory = viewModelFactory {
+            initializer {
+                ProfileSessionViewModel(
+                    authViewModel.session,
+                    FirestoreSessionProfileRepository(applicationContext)
+                )
+            }
+        }
+        val profileViewModel = ViewModelProvider(this, profileFactory)[ProfileSessionViewModel::class.java]
+        val activities = FirebaseActivityRepository(applicationContext)
+        val schools = FirebaseSchoolRepository(applicationContext)
+        val activityFeedFactory = viewModelFactory {
+            initializer {
+                ActivityFeedViewModel(activities, schools)
+            }
+        }
         setContent {
             AstaTheme {
-                AstaNavHost(authViewModel)
+                AstaNavHost(
+                    authViewModel, profileViewModel, activityFeedFactory,
+                    createActivityDetail = { id, profile -> ActivityDetailViewModel(id, profile, activities, schools) },
+                    createActivityForm = { profile -> ActivityCreateViewModel(profile, activities, schools) },
+                    editActivityForm = { id, profile -> ActivityEditViewModel(id, profile, activities, schools) },
+                    manageActivities = { profile, status -> ActivityManagementViewModel(profile, status, activities, schools) }
+                )
             }
         }
     }

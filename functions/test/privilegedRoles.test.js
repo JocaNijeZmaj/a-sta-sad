@@ -235,6 +235,39 @@ test('FB-07 uses isolated emulators and enforces its privileged write boundary',
     assert.equal((await users.doc(committed.uid).get()).data().role, 'STUDENT');
   });
 
+  await suite.test('catalog deletion requires an active administrator and blocks incoming references', async () => {
+    const school = db.doc('schools/catalog-delete-school');
+    const program = db.doc('programs/catalog-delete-program');
+    const target = { collection: 'schools', id: school.id };
+    const programTarget = { collection: 'programs', id: program.id };
+    await school.create({ name: 'Catalog test school' });
+    await program.create({ schoolId: school.id, title: 'Catalog test program' });
+    await expectRejection('deleteCatalogEntry', target, null, 401, 'UNAUTHENTICATED');
+    await expectRejection('deleteCatalogEntry', programTarget, ordinary.idToken, 403, 'PERMISSION_DENIED');
+    await expectRejection('deleteCatalogEntry', { collection: 'users', id: ordinary.uid }, admin.idToken, 400, 'INVALID_ARGUMENT');
+    await expectRejection('deleteCatalogEntry', target, admin.idToken, 400, 'FAILED_PRECONDITION');
+
+    const participant = users.doc('catalog-delete-participant');
+    await participant.create({ schoolId: school.id, programId: program.id });
+    await expectRejection('deleteCatalogEntry', programTarget, admin.idToken, 400, 'FAILED_PRECONDITION');
+    await participant.delete();
+    assert.equal((await call('deleteCatalogEntry', programTarget, admin.idToken)).status, 200);
+    assert.equal((await program.get()).exists, false);
+
+    for (const collection of ['users', 'activities', 'questions']) {
+      const reference = db.collection(collection).doc('catalog-delete-reference');
+      await reference.create({ schoolId: school.id });
+      await expectRejection('deleteCatalogEntry', target, admin.idToken, 400, 'FAILED_PRECONDITION');
+      await reference.delete();
+    }
+    const adminProfile = users.doc(admin.uid);
+    await adminProfile.update({ status: 'BANNED' });
+    await expectRejection('deleteCatalogEntry', target, admin.idToken, 403, 'PERMISSION_DENIED');
+    await adminProfile.update({ status: 'ACTIVE' });
+    assert.equal((await call('deleteCatalogEntry', target, admin.idToken)).status, 200);
+    assert.equal((await school.get()).exists, false);
+  });
+
   await suite.test('bootstrap marker survives removal of the first administrator', async () => {
     await users.doc(admin.uid).delete();
     assert.equal((await users.where('role', '==', 'ADMIN').limit(1).get()).empty, true);

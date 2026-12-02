@@ -26,11 +26,15 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "CATALOG_DELETE_ORIGIN", "\"\"")
     }
 
     buildTypes {
         debug {
             buildConfigField("boolean", "FIREBASE_DEV_CLOUD", useFirebaseDevCloud.toString())
+            if (!useFirebaseDevCloud) {
+                buildConfigField("String", "CATALOG_DELETE_ORIGIN", "\"http://10.0.2.2:5001\"")
+            }
         }
         release {
             optimization {
@@ -65,6 +69,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.play.services)
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)
+    implementation(libs.firebase.firestore)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(platform(libs.androidx.compose.bom))
@@ -73,5 +78,4 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
-    debugImplementation(libs.firebase.firestore)
 }
