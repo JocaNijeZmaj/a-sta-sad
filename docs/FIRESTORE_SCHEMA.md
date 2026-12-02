@@ -37,7 +37,7 @@ Firestore `activities.cost` maps to Kotlin `costMinorUnits: Long` and holds RSD 
 | --- | --- |
 | `users` | `ACTIVE` ↔ `BANNED` through a trusted admin action. Role and school reassignment also require trusted admin authorization. |
 | `activities` | `PUBLISHED` → `CANCELLED` or `REMOVED`, and `CANCELLED` → `REMOVED`, by an admin or a professor assigned to that school. `REMOVED` is terminal. Past events are determined by `endsAt`. |
-| `enrollments` | `ACTIVE` → `CANCELLED` or `COMPLETED`. Self-cancellation requires a reason. Self-completion requires a note, server time at or after `endsAt`, and an event that remains `PUBLISHED`. Authorized roster removal cancels an active record. Initial enrollment and `CANCELLED` → `ACTIVE` require an eligible participant, a published activity before `startsAt`, and an available seat. `COMPLETED` is terminal. |
+| `enrollments` | `ACTIVE` → `CANCELLED` or `COMPLETED`. Self-cancellation requires a reason. Self-completion permits an optional note and requires server time at or after `endsAt`, and an event that remains `PUBLISHED`. Authorized roster removal cancels an active record. Initial enrollment and `CANCELLED` → `ACTIVE` require an eligible participant, a published activity before `startsAt`, and an available seat. `COMPLETED` is terminal. |
 | `questions`, `answers` | `PUBLISHED` → `HIDDEN` for admin moderation. Author deletion of an answer also uses `HIDDEN` to preserve references. Restoration is outside the MVP contract. |
 | `reports` | `OPEN` → `RESOLVED` or `DISMISSED`, by an admin. Both are terminal. |
 
@@ -74,7 +74,7 @@ The three counters are nonnegative backend-owned integers. Future client-facing 
 
 ## FB-13 enrollment transactions
 
-The local enrollment callables atomically update the canonical enrollment and its parent activity when seats change. The verified Auth UID owns every self-service operation. The current policy admits both active student roles. Firestore still denies direct enrollment reads and writes. See the [callable contracts, lifecycle decisions, and isolated emulator tests](ENROLLMENT_TRANSACTIONS.md).
+The local enrollment callables atomically update the canonical enrollment and its parent activity when seats change. The verified Auth UID owns every self-service operation. The current policy admits both active student roles. FB-14 reads an individual caller-owned record through a trusted callable. ACT-07 lists caller-owned records in pages of 25 using an `updatedAt` and document ID cursor. Firestore still denies direct enrollment reads and writes. See the [callable contracts, lifecycle decisions, and isolated emulator tests](ENROLLMENT_TRANSACTIONS.md).
 
 ## FB-09 client permissions
 
@@ -234,7 +234,7 @@ Search and event-time filters apply to the loaded rows. The UI shows the number 
 
 The guarded detail destination passes a document ID and fetches it through `ActivityRepository.getActivity`. It uses the organizing school's catalog name and can show the viewer's own display name when they authored the activity. Other organizer names require a trusted display-name projection. Detail loading reads no user directory or participant records.
 
-Seat counts are a snapshot. When the reservation count is unavailable, the screen shows unknown reservations and capacity remaining. The student enrollment hint uses status, start time, and seat count. Confirming eligibility and creating an enrollment belong to the trusted enrollment operation.
+Seat counts are a snapshot. When the reservation count is unavailable, the screen shows unknown reservations and capacity remaining. Both eligible student roles see the enrollment panel. It checks the caller’s record, published state, start time, and available seats before enabling submission. The trusted operation makes the final eligibility decision and updates the counter.
 
 ## Kotlin alignment and verification limits
 

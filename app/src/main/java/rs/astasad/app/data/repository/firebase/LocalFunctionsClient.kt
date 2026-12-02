@@ -22,11 +22,14 @@ internal class LocalCallableFailure(
     val details: String? = null
 ) : Exception(status)
 
-internal suspend fun callLocalFunction(app: FirebaseApp, function: String, data: JSONObject): JSONObject {
+internal suspend fun callLocalFunction(
+    app: FirebaseApp, function: String, data: JSONObject, expectedUid: String? = null
+): JSONObject {
     val origin = BuildConfig.CATALOG_DELETE_ORIGIN
     if (origin.isEmpty()) throw LocalCallableFailure("NO_ORIGIN")
     val project = app.options.projectId ?: throw LocalCallableFailure("NO_PROJECT")
     val user = FirebaseAuth.getInstance(app).currentUser ?: throw LocalCallableFailure("UNAUTHENTICATED")
+    if (expectedUid != null && expectedUid != user.uid) throw LocalCallableFailure("UNAUTHENTICATED")
     val token = try {
         user.getIdToken(false).await().token ?: throw LocalCallableFailure("UNAUTHENTICATED")
     } catch (_: FirebaseNetworkException) {

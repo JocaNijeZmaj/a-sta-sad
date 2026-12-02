@@ -39,3 +39,9 @@ export const cancelEnrollment = onCall((request) =>
 
 export const completeEnrollment = onCall((request) =>
   enrollmentOperations(emulatorSdk().db).complete(request.auth?.uid, request.data));
+
+export const getOwnEnrollment = onCall((request) =>
+  enrollmentOperations(emulatorSdk().db).readOwn(request.auth?.uid, request.data));
+
+export const listOwnEnrollments = onCall((request) =>
+  enrollmentOperations(emulatorSdk().db).listOwn(request.auth?.uid, request.data));

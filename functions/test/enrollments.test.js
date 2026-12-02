@@ -34,14 +34,39 @@ function setup(documents = enrollments()) {
     versions.set(path, ++nextVersion);
   };
   const ref = (path) => ({ path });
+  const buildQuery = (query) => ({
+    orderBy: (field, direction) => buildQuery({ ...query, order: [...query.order, [field, direction]] }),
+    startAfter: (time, id) => buildQuery({ ...query, after: { time, id } }),
+    limit: (maximum) => ({ query: { ...query, maximum } }),
+  });
   const db = {
-    collection: (name) => ({ doc: (id) => ref(`${name}/${id}`) }),
+    collection: (name) => ({
+      doc: (id) => ref(`${name}/${id}`),
+      where: (field, operator, uid) => buildQuery({ name, field, operator, uid, order: [] }),
+    }),
     async runTransaction(callback) {
       for (let attempt = 0; attempt < 5; attempt++) {
         const reads = new Map();
         const writes = [];
-        const get = async ({ path }) => {
+        const get = async ({ path, query }) => {
           assert.equal(writes.length, 0, 'Firestore reads must precede writes.');
+          if (query) {
+            assert.deepEqual([query.field, query.operator, query.maximum, query.order[0], query.order[1][1]],
+              ['studentId', '==', 26, ['updatedAt', 'desc'], 'desc']);
+            const docs = [...documents.entries()]
+              .filter(([key, data]) => key.startsWith(`${query.name}/`) && data.studentId === query.uid)
+              .map(([key, data]) => ({ id: key.split('/')[1], data: () => data }))
+              .sort((a, b) => {
+                const aTime = a.data().updatedAt;
+                const bTime = b.data().updatedAt;
+                if (!aTime.isEqual(bTime)) return aTime < bTime ? 1 : -1;
+                return a.id === b.id ? 0 : (a.id < b.id ? 1 : -1);
+              })
+              .filter(({ id, data }) => !query.after || data().updatedAt < query.after.time ||
+                (data().updatedAt.isEqual(query.after.time) && id < query.after.id))
+              .slice(0, query.maximum);
+            return { docs };
+          }
           reads.set(path, versions.get(path));
           const data = documents.get(path);
           return { exists: data !== undefined, data: () => data };
@@ -166,7 +191,7 @@ test('reactivation reuses creation timestamp and a delayed cancellation cannot r
   assert.equal(db.seats(), 1);
 });
 
-test('completion requires an active enrollment, note, published activity and end boundary, and retains capacity', async () => {
+test('completion requires an active enrollment, published activity and end boundary, and retains capacity', async () => {
   const db = setup();
   await db.enroll('student', request);
   const data = db.completeData();
@@ -174,7 +199,7 @@ test('completion requires an active enrollment, note, published activity and end
   db.time(stamp(19));
   await rejects(db.complete('student', data), 'failed-precondition', 'ACTIVITY_ONGOING');
   db.time(stamp(20));
-  await rejects(db.complete('student', { ...data, note: '' }), 'invalid-argument', 'INVALID_NOTE');
+  await rejects(db.complete('student', { ...data, note: 'a'.repeat(1001) }), 'invalid-argument', 'INVALID_NOTE');
   db.replace(activityPath, { ...parent, status: 'CANCELLED' });
   await rejects(db.complete('student', data), 'failed-precondition', 'ACTIVITY_UNPUBLISHED');
   db.replace(activityPath, parent);
@@ -189,6 +214,19 @@ test('completion requires an active enrollment, note, published activity and end
   assert.equal(db.enrollment(), completed);
   await rejects(db.cancel('student', db.cancelData()), 'failed-precondition', 'ENROLLMENT_CLOSED');
   await rejects(db.enroll('student', request), 'failed-precondition', 'ENROLLMENT_CLOSED');
+});
+
+test('optional completion comment may be absent and retains the seat and prior creation time', async () => {
+  const db = setup();
+  await db.enroll('student', request);
+  const before = db.enrollment();
+  db.time(stamp(20));
+  const result = await db.complete('student', { ...request, revision: revision(before.updatedAt) });
+  assert.equal(result.status, 'COMPLETED');
+  assert.equal(db.enrollment().completionNote, undefined);
+  assert.ok(db.enrollment().createdAt.isEqual(before.createdAt));
+  assert.equal(db.seats(), 1);
+  assert.equal((await db.complete('student', { ...request, note: ' ', revision: revision(before.updatedAt) })).changed, false);
 });
 
 test('authorization fails closed for missing, banned, malformed or unsubscribed roles and spoofed payloads', async () => {
@@ -269,6 +307,51 @@ test('malformed counters and stored identity mismatch fail without repair writes
   db.replace(enrollmentPath(), { ...audit, ...request, studentId: 'student', status: 'ACTIVE' });
   await rejects(db.cancel('student', db.cancelData()), 'failed-precondition', 'INVALID_ENROLLMENT');
   assert.equal(db.seats(), 0);
+});
+
+test('trusted reads scope both lookup and list to the caller, preserve timestamps and reject alternate IDs', async () => {
+  const db = setup();
+  db.replace(activityPath, activity({ capacity: 2 }));
+  await db.enroll('student', request);
+  assert.deepEqual(await db.readOwn('highschool', request), { enrollment: null });
+  await db.enroll('highschool', request);
+  const result = (await db.readOwn('student', request)).enrollment;
+  assert.equal(result.studentId, 'student');
+  assert.equal(result.status, 'ACTIVE');
+  assert.deepEqual(result.updatedAt, revision(db.enrollment().updatedAt));
+  const list = (await db.listOwn('student', {})).enrollments;
+  assert.deepEqual(list, [result]);
+  await rejects(db.readOwn('highschool', { ...request, studentId: 'student' }), 'invalid-argument');
+  await rejects(db.listOwn('highschool', { uid: 'student' }), 'invalid-argument');
+  db.replace('users/student', profile('STUDENT', { status: 'BANNED' }));
+  await rejects(db.readOwn('student', request), 'permission-denied');
+  await rejects(db.listOwn('student', {}), 'permission-denied');
+  await rejects(db.readOwn(null, request), 'unauthenticated');
+  db.replace('enrollments/non-canonical', db.enrollment('highschool'));
+  await rejects(db.listOwn('highschool', {}), 'failed-precondition', 'INVALID_ENROLLMENT');
+});
+
+test('pagination uses the exact timestamp and canonical ID tie breaker without showing other students', async () => {
+  const db = setup();
+  const ids = new Set();
+  for (let i = 0; i < 30; i++) {
+    const activityId = `item-${i}`;
+    const id = pairId(activityId, 'student');
+    ids.add(id);
+    db.replace(`enrollments/${id}`, { ...audit, activityId, studentId: 'student', status: 'CANCELLED' });
+  }
+  await db.enroll('highschool', request);
+  const first = await db.listOwn('student', {});
+  assert.equal(first.enrollments.length, 25);
+  assert.equal(first.hasMore, true);
+  const { id, updatedAt } = first.enrollments.at(-1);
+  const page = await db.listOwn('student', { after: { id, updatedAt } });
+  assert.equal(page.hasMore, false);
+  assert.equal(page.enrollments.length, 5);
+  assert.deepEqual(new Set([...first.enrollments, ...page.enrollments].map((entry) => entry.id)), ids);
+  await rejects(db.listOwn('student', { after: {
+    id: pairId('example', 'highschool'), updatedAt,
+  } }), 'invalid-argument');
 });
 
 test('Firestore retry exhaustion reports an actionable conflict', async () => {

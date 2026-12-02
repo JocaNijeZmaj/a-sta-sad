@@ -8,10 +8,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
@@ -26,6 +32,7 @@ import rs.astasad.app.data.model.PromoActivity
 import rs.astasad.app.ui.components.AstaButton
 import rs.astasad.app.ui.components.AstaCard
 import rs.astasad.app.ui.components.AstaErrorMessage
+import rs.astasad.app.ui.components.AstaTextField
 import rs.astasad.app.ui.components.activitySchedule
 import rs.astasad.app.ui.components.activityStatusLabel
 import rs.astasad.app.ui.components.activityTypeLabel
@@ -36,6 +43,9 @@ import rs.astasad.app.ui.theme.AstaTheme
 internal fun ActivityDetailScreen(
     state: ActivityDetailState,
     onRetry: () -> Unit,
+    onEnroll: () -> Unit,
+    onCheckEnrollment: () -> Unit,
+    onChangeEnrollment: (OwnEnrollmentAction, String) -> Unit,
     onEditActivity: ((String) -> Unit)? = null,
     @StringRes notice: Int? = null
 ) {
@@ -61,13 +71,24 @@ internal fun ActivityDetailScreen(
                 AstaErrorMessage(stringResource(state.messageId))
                 AstaButton(stringResource(R.string.auth_retry), onClick = onRetry)
             }
-            is ActivityDetailState.Content -> ActivityDetailBody(state.details, onEditActivity)
+            is ActivityDetailState.Content ->
+                ActivityDetailBody(state.details, onEditActivity, onEnroll, onCheckEnrollment, onChangeEnrollment)
+            is ActivityDetailState.RestrictedEnrollment -> {
+                Text(stringResource(R.string.enrollment_activity_unavailable), style = MaterialTheme.typography.titleMedium)
+                EnrollmentPanel(state.enrollment, onEnroll, onCheckEnrollment, onChangeEnrollment)
+            }
         }
     }
 }
 
 @Composable
-private fun ActivityDetailBody(details: ActivityDetailContent, onEditActivity: ((String) -> Unit)?) {
+private fun ActivityDetailBody(
+    details: ActivityDetailContent,
+    onEditActivity: ((String) -> Unit)?,
+    onEnroll: () -> Unit,
+    onCheckEnrollment: () -> Unit,
+    onChangeEnrollment: (OwnEnrollmentAction, String) -> Unit
+) {
     val activity = details.activity
     val typography = MaterialTheme.typography
     Column(verticalArrangement = Arrangement.spacedBy(AstaDimens.textSpacing)) {
@@ -100,13 +121,84 @@ private fun ActivityDetailBody(details: ActivityDetailContent, onEditActivity: (
             ActivityDetailField(R.string.activity_detail_capacity, activity.capacity.toString())
             ActivityDetailField(R.string.activity_detail_reserved, details.reservations?.toString() ?: unknown)
             ActivityDetailField(R.string.activity_detail_remaining, details.unreservedSeats?.toString() ?: unknown)
-            details.enrollmentMessageId?.let { Text(stringResource(it), style = typography.bodyMedium) }
+            details.enrollment?.let { EnrollmentPanel(it, onEnroll, onCheckEnrollment, onChangeEnrollment) }
         }
     }
 
     if (details.canEdit && onEditActivity != null) {
         AstaButton(stringResource(R.string.activity_detail_edit), onClick = { onEditActivity(activity.id) })
     }
+}
+
+@Composable
+private fun EnrollmentPanel(
+    enrollment: ActivityEnrollmentUi,
+    onEnroll: () -> Unit,
+    onCheckEnrollment: () -> Unit,
+    onChangeEnrollment: (OwnEnrollmentAction, String) -> Unit
+) {
+    var action by rememberSaveable { mutableStateOf<OwnEnrollmentAction?>(null) }
+    var text by rememberSaveable { mutableStateOf("") }
+    Column(verticalArrangement = Arrangement.spacedBy(AstaDimens.textSpacing)) {
+        enrollment.messageId?.let { Text(stringResource(it), style = MaterialTheme.typography.bodyMedium) }
+        enrollment.record?.cancellationReason?.let { Text(stringResource(R.string.enrollment_saved_reason, it)) }
+        enrollment.record?.completionNote?.let { Text(stringResource(R.string.enrollment_saved_note, it)) }
+        enrollment.errorId?.let { AstaErrorMessage(stringResource(it)) }
+        if (enrollment.busy) {
+            CircularProgressIndicator()
+            Text(stringResource(if (enrollment.submitting) R.string.activity_enrollment_submitting else R.string.activity_enrollment_checking))
+        }
+        if (enrollment.canApply || enrollment.submitting) {
+            AstaButton(stringResource(R.string.activity_enrollment_apply), onEnroll, enabled = enrollment.canApply)
+        }
+        if (enrollment.canCancel) {
+            AstaButton(stringResource(R.string.enrollment_cancel), onClick = {
+                text = ""
+                action = OwnEnrollmentAction.CANCEL
+            })
+        }
+        if (enrollment.canComplete) {
+            AstaButton(stringResource(R.string.enrollment_complete), onClick = {
+                text = ""
+                action = OwnEnrollmentAction.COMPLETE
+            })
+        }
+        if (enrollment.canCheck) {
+            AstaButton(stringResource(R.string.activity_enrollment_check), onCheckEnrollment)
+        }
+    }
+
+    val selected = action ?: return
+    val cancelling = selected == OwnEnrollmentAction.CANCEL
+    val allowed = if (cancelling) enrollment.canCancel else enrollment.canComplete
+    if (!allowed) return
+    val valid = text.trim().length <= 1_000 && (!cancelling || text.isNotBlank())
+    AlertDialog(
+        onDismissRequest = { action = null },
+        title = { Text(stringResource(if (cancelling) R.string.enrollment_cancel else R.string.enrollment_complete)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(AstaDimens.textSpacing)) {
+                if (cancelling) Text(stringResource(R.string.enrollment_cancel_confirmation))
+                AstaTextField(
+                    value = text, onValueChange = { text = it },
+                    label = stringResource(if (cancelling) R.string.enrollment_cancel_reason else R.string.enrollment_completion_note),
+                    modifier = Modifier.fillMaxWidth(), singleLine = false,
+                    errorMessage = if (text.trim().length > 1_000) stringResource(R.string.enrollment_text_limit) else null
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = valid, onClick = {
+                val answer = text
+                action = null
+                text = ""
+                onChangeEnrollment(selected, answer)
+            }) { Text(stringResource(R.string.activity_edit_confirm)) }
+        },
+        dismissButton = {
+            TextButton(onClick = { action = null }) { Text(stringResource(R.string.activity_edit_keep)) }
+        }
+    )
 }
 
 @Composable
@@ -138,8 +230,13 @@ private fun ActivityDetailPreview() {
         createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH, reservedSeatCount = 4
     )
     AstaTheme {
-        val details = ActivityDetailContent(activity, "Akademija Svetionik", null, 4, 8,
-            R.string.activity_detail_enrollment_open, false)
-        ActivityDetailScreen(ActivityDetailState.Content(details), onRetry = {})
+        val details = ActivityDetailContent(
+            activity, "Akademija Svetionik", null, 4, 8, canEdit = false,
+            enrollment = ActivityEnrollmentUi(canApply = true)
+        )
+        ActivityDetailScreen(
+            ActivityDetailState.Content(details), onRetry = {}, onEnroll = {}, onCheckEnrollment = {},
+            onChangeEnrollment = { _, _ -> }
+        )
     }
 }

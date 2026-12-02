@@ -36,11 +36,14 @@ import rs.astasad.app.R
 import rs.astasad.app.data.model.ActivityStatus
 import rs.astasad.app.data.model.UserRole
 import rs.astasad.app.data.model.canCreateActivity
+import rs.astasad.app.data.model.canManageOwnEnrollments
 import rs.astasad.app.data.model.UserProfile
 import rs.astasad.app.features.activities.ActivityCreateScreen
 import rs.astasad.app.features.activities.ActivityCreateViewModel
 import rs.astasad.app.features.activities.ActivityDetailScreen
 import rs.astasad.app.features.activities.ActivityDetailViewModel
+import rs.astasad.app.features.activities.MyEnrollmentsScreen
+import rs.astasad.app.features.activities.MyEnrollmentsViewModel
 import rs.astasad.app.features.activities.ActivitiesScreen
 import rs.astasad.app.features.activities.ActivityFeedViewModel
 import rs.astasad.app.features.activities.ActivityEditResult
@@ -75,7 +78,8 @@ internal fun AstaNavHost(
     createActivityForm: (UserProfile) -> ActivityCreateViewModel,
     editActivityForm: (String, UserProfile) -> ActivityEditViewModel,
     manageActivities: (UserProfile, ActivityStatus) -> ActivityManagementViewModel,
-    adminUsers: AdminUserTools? = null
+    adminUsers: AdminUserTools? = null,
+    createMyEnrollments: ((UserProfile) -> MyEnrollmentsViewModel)? = null
 ) {
     val session by authViewModel.session.collectAsStateWithLifecycle()
     when (val currentSession = session) {
@@ -89,7 +93,7 @@ internal fun AstaNavHost(
                 key(profile.id, profile.role, profile.schoolId) {
                     SignedInNavHost(
                         profile, logout, authViewModel::signOut, activityFeedFactory, createActivityDetail,
-                        createActivityForm, editActivityForm, manageActivities, adminUsers
+                        createActivityForm, editActivityForm, manageActivities, adminUsers, createMyEnrollments
                     )
                 }
             } else {
@@ -135,7 +139,8 @@ private fun SignedInNavHost(
     createActivityForm: (UserProfile) -> ActivityCreateViewModel,
     editActivityForm: (String, UserProfile) -> ActivityEditViewModel,
     manageActivities: (UserProfile, ActivityStatus) -> ActivityManagementViewModel,
-    adminUsers: AdminUserTools?
+    adminUsers: AdminUserTools?,
+    createMyEnrollments: ((UserProfile) -> MyEnrollmentsViewModel)?
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -157,6 +162,8 @@ private fun SignedInNavHost(
         }
     })
     val showingDetail = currentRoute == ACTIVITY_DETAIL_ROUTE
+    val showingEnrollments = currentRoute == MY_ENROLLMENTS_ROUTE
+    val enrollmentFactory = createMyEnrollments?.takeIf { profile.canManageOwnEnrollments() }
     val showingManage = currentRoute == MANAGE_ACTIVITIES_ROUTE
     val canManage = profile.canCreateActivity()
     val openManage: (() -> Unit)? = if (canManage) ({
@@ -205,11 +212,12 @@ private fun SignedInNavHost(
             userEntry != null -> stringResource(if (userEntry.isNewAdminUser()) R.string.add_user_title else R.string.admin_users_edit)
             showingManage -> stringResource(R.string.activity_manage_title)
             editEntry != null -> stringResource(R.string.activity_detail_edit)
+            showingEnrollments -> stringResource(R.string.my_enrollments_title)
             showingDetail -> stringResource(R.string.activity_detail_title)
             createEntry != null -> stringResource(R.string.activity_create_title)
             else -> selectedTab?.takeUnless { it == AstaDestination.Dashboard }?.let { stringResource(it.label) }
         },
-        onNavigateBack = if (showingUsers || (userEntry != null && !userBusy) || showingDetail || showingManage || (createEntry != null && !creationBusy) || (editEntry != null && !editBusy)) {
+        onNavigateBack = if (showingEnrollments || showingUsers || (userEntry != null && !userBusy) || showingDetail || showingManage || (createEntry != null && !creationBusy) || (editEntry != null && !editBusy)) {
             { navController.popBackStack() }
         } else null,
         bottomBar = {
@@ -343,6 +351,12 @@ private fun SignedInNavHost(
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 ActivityDetailScreen(
                     state, onRetry = viewModel::retry,
+                    onEnroll = viewModel::enroll, onCheckEnrollment = viewModel::checkEnrollment,
+                    onChangeEnrollment = { action, text ->
+                        navController.previousBackStackEntry?.takeIf { it.destination.route == MY_ENROLLMENTS_ROUTE }
+                            ?.savedStateHandle?.set(REFRESH_ENROLLMENT_ACTIVITY, id)
+                        viewModel.changeEnrollment(action, text)
+                    },
                     onEditActivity = if (canManage) ({ activityId ->
                         if (navController.currentBackStackEntry == entry) {
                             navController.navigate("edit-activity/${encodedActivityId(activityId)}")
@@ -357,13 +371,36 @@ private fun SignedInNavHost(
             }
             if (userTools != null) adminUserScreens(navController, profile.id, userTools)
             composable(AstaDestination.Forum.route) { ForumScreen() }
-            composable(AstaDestination.Profile.route) { ProfileScreen(logout, onSignOut) }
+            if (enrollmentFactory != null) {
+                composable(MY_ENROLLMENTS_ROUTE) { entry ->
+                    val model = remember(entry) {
+                        val factory = viewModelFactory { initializer { enrollmentFactory(profile) } }
+                        ViewModelProvider(entry, factory)[MyEnrollmentsViewModel::class.java]
+                    }
+                    val state by model.state.collectAsStateWithLifecycle()
+                    LifecycleEventEffect(Lifecycle.Event.ON_RESUME, lifecycleOwner = entry) {
+                        entry.savedStateHandle.remove<String>(REFRESH_ENROLLMENT_ACTIVITY)?.let(model::refreshRow)
+                    }
+                    MyEnrollmentsScreen(state, onRefresh = model::refresh, onMore = model::loadMore, onOpen = { id ->
+                        if (navController.currentBackStackEntry == entry) navController.navigate(activityDetailRoute(id))
+                    })
+                }
+            }
+            composable(AstaDestination.Profile.route) {
+                ProfileScreen(logout, onSignOut, onMyEnrollments = if (enrollmentFactory != null) ({
+                    if (navController.currentDestination?.route == AstaDestination.Profile.route) {
+                        navController.navigate(MY_ENROLLMENTS_ROUTE)
+                    }
+                }) else null)
+            }
         }
     }
 }
 
 private const val ACTIVITY_ID_ARGUMENT = "activityId"
 private const val ACTIVITY_NOTICE_ARGUMENT = "notice"
+private const val MY_ENROLLMENTS_ROUTE = "my-enrollments"
+private const val REFRESH_ENROLLMENT_ACTIVITY = "refreshEnrollmentActivity"
 private const val REFRESH_MANAGEMENT = "refreshManagement"
 private const val ACTIVITY_DETAIL_ROUTE = "activity/{$ACTIVITY_ID_ARGUMENT}?$ACTIVITY_NOTICE_ARGUMENT={$ACTIVITY_NOTICE_ARGUMENT}"
 private const val MANAGE_ACTIVITIES_ROUTE = "manage-activities?$ACTIVITY_NOTICE_ARGUMENT={$ACTIVITY_NOTICE_ARGUMENT}"

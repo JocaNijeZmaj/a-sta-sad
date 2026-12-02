@@ -13,12 +13,14 @@ import rs.astasad.app.data.repository.firebase.FirebaseActivityRepository
 import rs.astasad.app.data.repository.firebase.FirebaseAuthRepository
 import rs.astasad.app.data.repository.firebase.FirebaseAdminUserRepository
 import rs.astasad.app.data.repository.firebase.FirebaseSchoolRepository
+import rs.astasad.app.data.repository.firebase.FirebaseEnrollmentRepository
 import rs.astasad.app.data.repository.firebase.FirestoreSessionProfileRepository
 import rs.astasad.app.features.auth.AuthViewModel
 import rs.astasad.app.features.auth.ProfileSessionViewModel
 import rs.astasad.app.features.activities.ActivityFeedViewModel
 import rs.astasad.app.features.activities.ActivityCreateViewModel
 import rs.astasad.app.features.activities.ActivityDetailViewModel
+import rs.astasad.app.features.activities.MyEnrollmentsViewModel
 import rs.astasad.app.features.activities.ActivityEditViewModel
 import rs.astasad.app.features.activities.ActivityManagementViewModel
 import rs.astasad.app.navigation.AstaNavHost
@@ -61,11 +63,20 @@ class MainActivity : ComponentActivity() {
             AstaTheme {
                 AstaNavHost(
                     authViewModel, profileViewModel, activityFeedFactory,
-                    createActivityDetail = { id, profile -> ActivityDetailViewModel(id, profile, activities, schools) },
+                    createActivityDetail = { id, profile ->
+                        ActivityDetailViewModel(
+                            id, profile, activities, schools, FirebaseEnrollmentRepository(applicationContext, profile.id)
+                        )
+                    },
                     createActivityForm = { profile -> ActivityCreateViewModel(profile, activities, schools) },
                     editActivityForm = { id, profile -> ActivityEditViewModel(id, profile, activities, schools) },
                     manageActivities = { profile, status -> ActivityManagementViewModel(profile, status, activities, schools) },
-                    adminUsers = adminUsers
+                    adminUsers = adminUsers,
+                    createMyEnrollments = { profile ->
+                        MyEnrollmentsViewModel(
+                            profile, FirebaseEnrollmentRepository(applicationContext, profile.id), activities, schools
+                        )
+                    }
                 )
             }
         }

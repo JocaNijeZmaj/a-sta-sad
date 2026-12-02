@@ -1,6 +1,6 @@
-# FB-13 enrollment transactions
+# Enrollment transactions and history
 
-The local Functions emulator exposes three authenticated Firebase callables. Firebase Auth supplies the participant UID. Every attempt reads the current Firestore profile, activity, and canonical enrollment inside one transaction. The backend ignores claims for role assignment. The existing client Security Rules deny enrollment reads and writes and deny direct client changes to activity counters.
+The local Functions emulator exposes authenticated Firebase callables for enrollment mutations and caller-only reads. Firebase Auth supplies the participant UID. Every attempt reads the current Firestore profile, activity, and canonical enrollment inside one transaction. The backend ignores claims for role assignment. The existing client Security Rules deny enrollment reads and writes and deny direct client changes to activity counters.
 
 ## Callable contracts
 
@@ -8,13 +8,15 @@ Use the normal Firebase callable envelope `{"data":{...}}` and a Firebase Auth I
 
 | Callable | Data | Success |
 | --- | --- | --- |
+| `getOwnEnrollment` | `{activityId}` | Returns `{enrollment: null}` for a missing canonical record, or the caller's enrollment with both audit timestamps. |
+| `listOwnEnrollments` | `{}` or `{after: {id, updatedAt}}` | Returns `{enrollments: [...], hasMore}` with up to 25 caller-owned records, ordered by descending `updatedAt` and ID. Use the last returned record as the next cursor. |
 | `enrollInActivity` | `{activityId}` | Creates or reactivates the caller's enrollment as `ACTIVE` and reserves one seat. Already-active enrollment returns `ALREADY_ENROLLED`. |
 | `cancelEnrollment` | `{activityId, reason, revision}` | Changes the caller's `ACTIVE` enrollment to `CANCELLED`, stores the reason, and releases one seat. Already-cancelled enrollment is a no-op. |
-| `completeEnrollment` | `{activityId, note, revision}` | Changes the caller's `ACTIVE` enrollment to `COMPLETED` at or after the end of the published activity. Stores the note and retains the seat. Already-completed enrollment is a no-op. |
+| `completeEnrollment` | `{activityId, revision, note?}` | Changes the caller's `ACTIVE` enrollment to `COMPLETED` at or after the end of the published activity. Stores a supplied note and retains the seat. Already-completed enrollment is a no-op. |
 
-The result contains `{enrollmentId, activityId, status, changed}`. `changed` is false for a successful no-op. Neither no-op changes the stored text, timestamps, or counter. Text is trimmed and must contain 1 to 1,000 characters.
+A mutation result contains `{enrollmentId, activityId, status, changed}`. `changed` is false for a successful no-op. Neither no-op changes the stored text, timestamps, or counter. The cancellation reason is trimmed and must contain 1 to 1,000 characters. A completion comment is optional. Nonblank comments are trimmed and limited to 1,000 characters.
 
-For cancellation and completion, pass `revision: {seconds, nanoseconds}` from the observed enrollment's `updatedAt`. Compare and preserve exact precision. A stale request for a later active enrollment returns `STALE_ENROLLMENT`, so retrying an earlier cancellation cannot release a reactivated seat. The success response acknowledges the committed transition and contains no revision. FB-14 needs authorized enrollment reads to supply revisions and reconcile an uncertain response. If an enroll response is lost, look up the canonical record before issuing a fresh enrollment request, particularly if an intervening cancellation is possible.
+For cancellation and completion, pass `revision: {seconds, nanoseconds}` from the observed enrollment's `updatedAt`. Compare and preserve exact precision. A stale request for a later active enrollment returns `STALE_ENROLLMENT`, so retrying an earlier cancellation cannot release a reactivated seat. The success response acknowledges the committed transition and contains no revision. Read results include the canonical ID, activity ID, caller UID, status, timestamps as `{seconds, nanoseconds}`, and the caller’s optional notes. Android uses these timestamps for revision checks and reconciles uncertain writes by reading the caller’s record. If an enroll response is lost, look up the canonical record before issuing a fresh enrollment request, particularly if an intervening cancellation is possible.
 
 | Callable status | Stable `error.details` values |
 | --- | --- |
@@ -59,3 +61,29 @@ npm exec --yes --package=firebase-tools -- firebase emulators:exec \
 ```
 
 All callable endpoints require the existing loopback Auth and Firestore emulator configuration. [Local backend setup](PRIVILEGED_ROLES.md#start-the-local-services)
+
+### Verify Android enrollment
+
+Start the Auth, Firestore, and Functions emulators with project `a-sta-sad-dev`, then seed the session and run the Android debug build. [Start the local services](PRIVILEGED_ROLES.md#start-the-local-services) · [Seed the running emulators](EMULATOR_SEED.md#seed-or-verify-already-running-emulators)
+
+1. Sign in with a seeded admin and create a disposable activity that starts at least an hour in the future and has two seats. Use its details to confirm there is no enrollment action on the admin session.
+2. Sign in as `fb05-student-01@example.invalid`. Open the activity from **Aktivnosti**, tap **Prijavi se**, and check that **Prijavljeni ste** appears and the available count decreases to one. Return to the feed, reopen the details, and confirm the existing enrollment is restored.
+3. Repeat as `fb05-highschool-01@example.invalid`. The activity now has zero available seats. Sign in as a different eligible seeded account and check for the full-state message. A professor sees the activity details without a self-enrollment action.
+4. To verify the repository against the same seeded session on an attached Android emulator, run:
+
+   ```sh
+   ./gradlew :app:connectedDebugAndroidTest \
+     -Pandroid.testInstrumentationRunnerArguments.class=rs.astasad.app.data.repository.firebase.FirebaseEnrollmentEmulatorTest \
+     -Pandroid.testInstrumentationRunnerArguments.fb14EnrollmentEmulator=true \
+     "-Pandroid.testInstrumentationRunnerArguments.fb14SeedPassword=$FB05_EMULATOR_PASSWORD"
+   ```
+
+On a write timeout, Activity Details refreshes the activity and reads the caller's enrollment. An unresolved result offers **Proveri stanje prijave**, which performs reads. After another successful check confirms no active enrollment and available capacity, a user can explicitly submit again. The canonical backend transaction still arbitrates concurrent requests. Release and cloud-routed debug builds show that the enrollment service is unavailable. ACT-07 adds **Profil → Moje prijave** for both eligible student roles. **Učitaj još** advances the cursor, and **Osveži prijave** restarts from the first page. Activity names, schedules, and school names come through existing permitted reads. An unpublished or missing activity has a restricted details screen for its owner. The screen shows the enrollment and still permits cancellation of an active enrollment when the trusted backend can resolve its activity. Roster operations belong to ACT-08.
+
+### Verify cancellation and completion
+
+1. With the seeded student signed in, open **Profil → Moje prijave** and choose an active enrollment. Verify the activity title, schedule, school, and status for a published activity.
+2. Tap **Otkaži prijavu**. Verify confirmation is disabled until you enter a reason. Confirm and check **Prijava je otkazana**, the saved reason, and one additional free seat. Use Back and verify that the list row updates.
+3. Enroll in a second activity before it starts. Verify **Označi kao završeno** is unavailable while the activity is pending. In a separate admin session, edit the activity to a schedule that has already ended and keep it published. Reopen the enrollment, mark it complete, and leave the comment empty. Verify **Učešće je završeno** and an unchanged reserved count.
+4. Where two sessions use the same participant account, open the same enrollment in both. Cancel and re-enroll from the first session while the activity is open. Confirm cancellation in the second session using its old revision. It should ask you to check the current state, and the newer enrollment should retain its seat.
+5. Repeat with a seeded high-school student. Verify the history entry is absent in admin and professor profiles. For a cancelled or removed activity with a retained active enrollment, open its enrollment from history and verify the restricted view supports cancellation without revealing the activity's protected fields.

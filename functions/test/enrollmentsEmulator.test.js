@@ -150,6 +150,48 @@ test('FB-13 callable transactions with the isolated Firebase Emulator Suite', { 
     assert.equal((await activity.get()).get('reservedSeatCount'), 1);
   });
 
+  await suite.test('own lookup and list preserve revision and never expose another participant', async () => {
+    const activity = await newActivity('owner-reads');
+    const data = { activityId: activity.id };
+    assert.equal((await invoke('enrollInActivity', student, data)).status, 200);
+    const first = await invoke('getOwnEnrollment', student, data);
+    assert.equal(first.status, 200);
+    const stored = await row(activity.id, student).get();
+    assert.deepEqual(first.body.result.enrollment.updatedAt, revision(stored));
+    assert.equal(first.body.result.enrollment.studentId, student);
+    const other = await invoke('getOwnEnrollment', highschool, data);
+    assert.deepEqual(other.body.result, { enrollment: null });
+    const studentList = await invoke('listOwnEnrollments', student, {});
+    assert.equal(studentList.status, 200);
+    assert.ok(studentList.body.result.enrollments.some(({ id }) => id === stored.id));
+    assert.ok(studentList.body.result.enrollments.every(({ studentId }) => studentId === student));
+    failure(await invoke('getOwnEnrollment', highschool, { ...data, studentId: student }), 400, 'INVALID_ARGUMENT');
+    failure(await invoke('getOwnEnrollment', professor, data), 403, 'PERMISSION_DENIED');
+    failure(await call('getOwnEnrollment', undefined, data), 401, 'UNAUTHENTICATED');
+  });
+
+  await suite.test('ACT-07 pages over owner-scoped records with tied revisions', async () => {
+    const audit = Timestamp.fromMillis(1_800_000_000_000);
+    const batch = db.batch();
+    for (let i = 0; i < 27; i++) {
+      const activityId = `act07-list-${i}`;
+      batch.create(row(activityId, student), {
+        activityId, studentId: student, status: 'CANCELLED', createdAt: audit, updatedAt: audit,
+      });
+    }
+    await batch.commit();
+    const first = (await invoke('listOwnEnrollments', student, {})).body.result;
+    assert.equal(first.enrollments.length, 25);
+    assert.equal(first.hasMore, true);
+    const { id, updatedAt } = first.enrollments.at(-1);
+    const next = (await invoke('listOwnEnrollments', student, { after: { id, updatedAt } })).body.result;
+    const all = [...first.enrollments, ...next.enrollments];
+    assert.equal(new Set(all.map((item) => item.id)).size, all.length);
+    assert.equal(all.filter((item) => item.activityId.startsWith('act07-list-')).length, 27);
+    assert.ok(all.every((item) => item.studentId === student));
+    failure(await invoke('listOwnEnrollments', highschool, { after: { id, updatedAt } }), 400, 'INVALID_ARGUMENT');
+  });
+
   await suite.test('completion retains its seat and blocks invalid times, statuses and notes', async () => {
     const activity = await newActivity('completion');
     const data = { activityId: activity.id };
@@ -160,10 +202,11 @@ test('FB-13 callable transactions with the isolated Firebase Emulator Suite', { 
 
     await activity.update({ startsAt: ms(-120), endsAt: ms(-60), updatedAt: FieldValue.serverTimestamp() });
     failure(await invoke('enrollInActivity', student, data), 400, 'FAILED_PRECONDITION', 'ACTIVITY_STARTED');
-    failure(await invoke('completeEnrollment', highschool, { ...completion, note: ' ' }), 400, 'INVALID_ARGUMENT', 'INVALID_NOTE');
-    assert.equal((await invoke('completeEnrollment', highschool, completion)).body.result?.status, 'COMPLETED');
+    failure(await invoke('completeEnrollment', highschool, { ...completion, note: 'a'.repeat(1001) }), 400, 'INVALID_ARGUMENT', 'INVALID_NOTE');
+    const { note: _note, ...withoutNote } = completion;
+    assert.equal((await invoke('completeEnrollment', highschool, withoutNote)).body.result?.status, 'COMPLETED');
     const complete = await row(activity.id, highschool).get();
-    assert.equal(complete.get('completionNote'), completion.note);
+    assert.equal(complete.get('completionNote'), undefined);
     assert.ok(complete.get('createdAt').isEqual(original.get('createdAt')));
     assert.equal((await activity.get()).get('reservedSeatCount'), 1);
     assert.equal((await invoke('completeEnrollment', highschool, completion)).body.result?.changed, false);

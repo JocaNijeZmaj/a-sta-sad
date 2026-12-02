@@ -2,6 +2,7 @@ package rs.astasad.app.navigation
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -19,7 +20,9 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.time.Clock
 import java.time.Instant
+import java.time.ZoneOffset
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
@@ -30,9 +33,12 @@ import org.junit.runner.RunWith
 import rs.astasad.app.R
 import rs.astasad.app.data.demo.DemoData
 import rs.astasad.app.data.demo.FakeActivityRepository
+import rs.astasad.app.data.demo.FakeEnrollmentRepository
 import rs.astasad.app.data.demo.FakeSchoolRepository
 import rs.astasad.app.data.model.AccountStatus
 import rs.astasad.app.data.model.ActivityStatus
+import rs.astasad.app.data.model.Enrollment
+import rs.astasad.app.data.model.EnrollmentStatus
 import rs.astasad.app.data.model.PromoActivity
 import rs.astasad.app.data.model.UserProfile
 import rs.astasad.app.data.model.UserRole
@@ -43,6 +49,9 @@ import rs.astasad.app.data.repository.ActivityFilter
 import rs.astasad.app.data.repository.ActivityOrder
 import rs.astasad.app.data.repository.ActivityPage
 import rs.astasad.app.data.repository.ActivityRepository
+import rs.astasad.app.data.repository.EnrollmentRepository
+import rs.astasad.app.data.repository.EnrollmentCursor
+import rs.astasad.app.data.repository.EnrollmentPage
 import rs.astasad.app.data.repository.AdminUserAction
 import rs.astasad.app.data.repository.AdminUserPage
 import rs.astasad.app.data.repository.AdminUserRepository
@@ -57,6 +66,7 @@ import rs.astasad.app.features.activities.ActivityEditViewModel
 import rs.astasad.app.features.activities.ActivityManagementViewModel
 import rs.astasad.app.features.activities.ActivityFeedViewModel
 import rs.astasad.app.features.activities.ActivityDetailViewModel
+import rs.astasad.app.features.activities.MyEnrollmentsViewModel
 import rs.astasad.app.ui.theme.AstaTheme
 
 @RunWith(AndroidJUnit4::class)
@@ -66,6 +76,7 @@ class RoleNavigationTest {
     private val auth = FakeAuth()
     private val profiles = FakeProfiles()
     private val detailRequests = mutableListOf<String>()
+    private val studentEnrollments = mutableMapOf<Pair<String, String>, Enrollment>()
     private val editedActivities = mutableMapOf<String, PromoActivity>()
     private var createdActivity: PromoActivity? = null
     private lateinit var authViewModel: AuthViewModel
@@ -301,6 +312,59 @@ class RoleNavigationTest {
         waitFor(R.string.auth_sign_in)
     }
 
+    @Test
+    fun studentEnrollmentRestoresOnReopenAndLogoutRemovesTheProtectedScreen() {
+        val student = setProfile(UserRole.HIGHSCHOOL_STUDENT)
+        auth.uid.value = student.id
+        render()
+        waitFor(R.string.high_school_dashboard_title)
+        node(R.string.nav_activities).performClick()
+        val activity = DemoData.publishedActivities.first { (it.reservedSeatCount ?: it.capacity) < it.capacity }
+        openActivity(activity)
+        waitFor(R.string.activity_enrollment_apply)
+        scrollTo(text(R.string.activity_enrollment_apply))
+        node(R.string.activity_enrollment_apply).performClick()
+        waitFor(R.string.activity_enrollment_active)
+        compose.onNodeWithContentDescription(text(R.string.nav_back)).performClick()
+        openActivity(activity)
+        waitFor(R.string.activity_enrollment_active)
+        node(R.string.activity_enrollment_apply).assertDoesNotExist()
+        auth.uid.value = null
+        waitFor(R.string.auth_sign_in)
+        node(R.string.activity_enrollment_active).assertDoesNotExist()
+    }
+
+    @Test
+    fun myEnrollmentsOpensDetailsConfirmsCancellationAndRefreshesOnBack() {
+        val student = setProfile(UserRole.STUDENT)
+        auth.uid.value = student.id
+        val activity = DemoData.publishedActivities.first { (it.reservedSeatCount ?: it.capacity) < it.capacity }
+        studentEnrollments[student.id to activity.id] = Enrollment(
+            "fixture-own", activity.id, student.id, EnrollmentStatus.ACTIVE, Instant.EPOCH, Instant.EPOCH
+        )
+        render()
+        waitFor(R.string.student_dashboard_title)
+        node(R.string.nav_profile).performClick()
+        node(R.string.my_enrollments_title).performClick()
+        waitForText(activity.title)
+        scrollTo(text(R.string.enrollment_open_detail))
+        node(R.string.enrollment_open_detail).performClick()
+        waitFor(R.string.enrollment_cancel)
+        node(R.string.enrollment_complete).assertDoesNotExist()
+        scrollTo(text(R.string.enrollment_cancel))
+        node(R.string.enrollment_cancel).performClick()
+        node(R.string.activity_edit_confirm).assertIsNotEnabled()
+        val reason = text(R.string.enrollment_cancel_reason)
+        compose.onNode(hasSetTextAction() and hasText(reason)).performTextInput("Promena rasporeda")
+        node(R.string.activity_edit_confirm).performClick()
+        waitFor(R.string.activity_enrollment_cancelled)
+        compose.onNodeWithContentDescription(text(R.string.nav_back)).performClick()
+        waitFor(R.string.activity_enrollment_cancelled)
+        auth.uid.value = null
+        waitFor(R.string.auth_sign_in)
+        node(R.string.activity_enrollment_cancelled).assertDoesNotExist()
+    }
+
     private fun render() {
         compose.runOnUiThread {
             authViewModel = AuthViewModel(auth)
@@ -310,8 +374,10 @@ class RoleNavigationTest {
         val activities = object : ActivityRepository by fake {
             override suspend fun getActivity(activityId: String): PromoActivity? {
                 detailRequests += activityId
-                return editedActivities[activityId] ?: createdActivity?.takeIf { it.id == activityId }
-                    ?: fake.getActivity(activityId)
+                val activity = editedActivities[activityId] ?: createdActivity?.takeIf { it.id == activityId }
+                    ?: fake.getActivity(activityId) ?: return null
+                val addedSeats = studentEnrollments.values.count { it.activityId == activityId && it.status == EnrollmentStatus.ACTIVE }
+                return activity.copy(reservedSeatCount = activity.reservedSeatCount?.plus(addedSeats))
             }
             override suspend fun listActivityPage(
                 filter: ActivityFilter, order: ActivityOrder, after: ActivityCursor?
@@ -354,15 +420,43 @@ class RoleNavigationTest {
             AstaTheme {
                 AstaNavHost(
                     authViewModel, profileViewModel, feedFactory,
-                    createActivityDetail = { id, viewer -> ActivityDetailViewModel(id, viewer, activities, schools) },
+                    createActivityDetail = { id, viewer ->
+                        ActivityDetailViewModel(
+                            id, viewer, activities, schools, ownEnrollments(viewer),
+                            Clock.fixed(Instant.EPOCH, ZoneOffset.UTC)
+                        )
+                    },
                     createActivityForm = { viewer -> ActivityCreateViewModel(viewer, activities, schools) },
                     editActivityForm = { id, viewer -> ActivityEditViewModel(id, viewer, activities, schools) },
                     manageActivities = { viewer, status -> ActivityManagementViewModel(viewer, status, activities, schools) },
-                    adminUsers = AdminUserTools(FakeAdminUsers(), schools)
+                    adminUsers = AdminUserTools(FakeAdminUsers(), schools),
+                    createMyEnrollments = { viewer ->
+                        MyEnrollmentsViewModel(viewer, ownEnrollments(viewer), activities, schools)
+                    }
                 )
             }
         }
     }
+
+    private fun ownEnrollments(viewer: UserProfile): EnrollmentRepository =
+        object : EnrollmentRepository by FakeEnrollmentRepository(viewer.id) {
+            override suspend fun getOwnEnrollment(activityId: String) = studentEnrollments[viewer.id to activityId]
+            override suspend fun listOwnEnrollmentPage(after: EnrollmentCursor?) =
+                EnrollmentPage(studentEnrollments.values.filter { it.studentId == viewer.id })
+
+            override suspend fun applyToActivity(activityId: String) = Enrollment(
+                "fixture-enrollment", activityId, viewer.id, EnrollmentStatus.ACTIVE, Instant.EPOCH, Instant.EPOCH
+            ).also { studentEnrollments[viewer.id to activityId] = it }
+
+            override suspend fun cancelOwnEnrollment(activityId: String, reason: String, revision: Instant) {
+                val key = viewer.id to activityId
+                val record = studentEnrollments.getValue(key)
+                assertEquals(record.updatedAt, revision)
+                studentEnrollments[key] = record.copy(
+                    status = EnrollmentStatus.CANCELLED, cancellationReason = reason, updatedAt = revision.plusSeconds(1)
+                )
+            }
+        }
 
     private fun setProfile(role: UserRole): UserProfile {
         val profile = UserProfile(

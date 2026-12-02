@@ -283,9 +283,9 @@ A Kotlin/Jetpack Compose Android app for discovering school and academy activiti
 - **Status:** `TODO` | **Area:** Aktivnosti | **Priority:** Visok | **Estimate:** 4 h
 - **Depends on:** `ACT-06` | **Related workstream:** C3 · Prijave
 - **Goal:** Student Akademije ili srednjoškolac uređuje samo svoju prijavu kroz njen životni ciklus.
-- **Implementation brief:** Prikaz Mojih prijava; cancel uz obavezan razlog; mark completed uz komentar; prikaz statusa, termini i istorija.
+- **Implementation brief:** Prikaz Mojih prijava; cancel uz obavezan razlog; mark completed uz opcioni komentar; prikaz statusa, termini i istorija.
 - **Constraints:** Validirati dozvoljene prelaze statusa i ne dozvoliti completion pre kraja aktivnosti.
-- **Acceptance criteria:** Aktivni student ili srednjoškolac otkazuje samo svoju prijavu uz razlog. Završetak može potvrditi uz komentar od kraja objavljene aktivnosti. Upravljanje tuđim prijavama pripada ACT-08.
+- **Acceptance criteria:** Aktivni student ili srednjoškolac otkazuje samo svoju prijavu uz razlog. Završetak može potvrditi uz opcioni komentar od kraja objavljene aktivnosti. Upravljanje tuđim prijavama pripada ACT-08.
 
 ### ACT-08 — Profesor/admin upravlja učesnicima
 
