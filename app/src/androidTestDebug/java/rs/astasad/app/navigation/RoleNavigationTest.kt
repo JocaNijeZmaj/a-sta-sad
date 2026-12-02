@@ -43,6 +43,11 @@ import rs.astasad.app.data.repository.ActivityFilter
 import rs.astasad.app.data.repository.ActivityOrder
 import rs.astasad.app.data.repository.ActivityPage
 import rs.astasad.app.data.repository.ActivityRepository
+import rs.astasad.app.data.repository.AdminUserAction
+import rs.astasad.app.data.repository.AdminUserPage
+import rs.astasad.app.data.repository.AdminUserRepository
+import rs.astasad.app.data.repository.ManagedUser
+import rs.astasad.app.data.repository.ManagedUserEdit
 import rs.astasad.app.data.repository.ProfileObservation
 import rs.astasad.app.data.repository.SessionProfileRepository
 import rs.astasad.app.features.auth.AuthViewModel
@@ -277,6 +282,25 @@ class RoleNavigationTest {
         waitFor(R.string.activity_create_name)
     }
 
+    @Test
+    fun adminUserEditorClosesWhenTheLiveProfileLosesAdminRole() {
+        val admin = setProfile(UserRole.ADMIN)
+        auth.uid.value = admin.id
+        render()
+        waitFor(R.string.admin_dashboard_title)
+        node(R.string.admin_users_title).performClick()
+        waitFor(R.string.add_user_title)
+        node(R.string.add_user_title).performClick()
+        waitFor(R.string.add_user_name)
+        profiles.observation.value = ProfileObservation.Verified(admin.copy(role = UserRole.STUDENT))
+        waitFor(R.string.student_dashboard_title)
+        node(R.string.add_user_name).assertDoesNotExist()
+        node(R.string.admin_users_title).assertDoesNotExist()
+        node(R.string.nav_profile).performClick()
+        node(R.string.auth_sign_out).performClick()
+        waitFor(R.string.auth_sign_in)
+    }
+
     private fun render() {
         compose.runOnUiThread {
             authViewModel = AuthViewModel(auth)
@@ -333,7 +357,8 @@ class RoleNavigationTest {
                     createActivityDetail = { id, viewer -> ActivityDetailViewModel(id, viewer, activities, schools) },
                     createActivityForm = { viewer -> ActivityCreateViewModel(viewer, activities, schools) },
                     editActivityForm = { id, viewer -> ActivityEditViewModel(id, viewer, activities, schools) },
-                    manageActivities = { viewer, status -> ActivityManagementViewModel(viewer, status, activities, schools) }
+                    manageActivities = { viewer, status -> ActivityManagementViewModel(viewer, status, activities, schools) },
+                    adminUsers = AdminUserTools(FakeAdminUsers(), schools)
                 )
             }
         }
@@ -390,6 +415,16 @@ class RoleNavigationTest {
         override suspend fun sendPasswordReset(email: String) = error("Outside ID-03")
         override suspend fun registerHighSchoolStudent(displayName: String, email: String, password: String) =
             error("Outside ID-03")
+    }
+
+    private class FakeAdminUsers : AdminUserRepository {
+        override suspend fun listPage(afterUid: String?) = AdminUserPage(emptyList(), null)
+        override suspend fun getUser(uid: String): ManagedUser? = null
+        override suspend fun create(email: String, displayName: String, role: UserRole, schoolId: String?): String =
+            error("This test exercises navigation")
+        override suspend fun update(user: ManagedUser, edit: ManagedUserEdit): Unit = error("Read-only")
+        override suspend fun changeStatus(user: ManagedUser, action: AdminUserAction): Unit = error("Read-only")
+        override suspend fun sendOnboarding(user: ManagedUser): Unit = error("Read-only")
     }
 
     private class FakeProfiles : SessionProfileRepository {

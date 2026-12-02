@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
 import {
-  collection, deleteDoc, doc, getDocFromServer, getDocsFromServer, query, serverTimestamp,
+  collection, deleteDoc, doc, documentId, getDocFromServer, getDocsFromServer, limit, orderBy, query, serverTimestamp, startAfter,
   setDoc, Timestamp, updateDoc, where, writeBatch,
 } from 'firebase/firestore';
 
@@ -65,7 +65,7 @@ test('FB-09 client permissions on a fresh, isolated Firestore emulator', async (
       if (uid === 'missing-status') delete profile.status;
       batch.set(doc(db, 'users', uid), profile);
     }
-    for (const name of ['enrollments', 'questions', 'answers', 'answerVotes', 'reports', '_internal']) {
+    for (const name of ['enrollments', 'questions', 'answers', 'answerVotes', 'reports', '_internal', '_managedAccountLifecycle']) {
       batch.set(doc(db, name, 'fixture'), { private: true });
     }
     await batch.commit();
@@ -91,6 +91,20 @@ test('FB-09 client permissions on a fresh, isolated Firestore emulator', async (
       await assertFails(get(db, 'users/admin'));
       await assertFails(list(db, 'users'));
       await assertFails(getDocsFromServer(query(collection(db, 'users'), where('email', '==', `${uid}@example.invalid`))));
+    }
+  });
+
+  await suite.test('ID-06 user pagination is allowed only for current active admins', async () => {
+    const first = (db) => query(collection(db, 'users'), orderBy(documentId()), limit(2));
+    const page = await assertSucceeds(getDocsFromServer(first(admin)));
+    const lastUid = page.docs.at(-1).id;
+    const next = query(collection(admin, 'users'), orderBy(documentId()), startAfter(lastUid), limit(2));
+    const remaining = await assertSucceeds(getDocsFromServer(next));
+    assert.equal(page.size, 2);
+    assert.equal(remaining.size, 2);
+    assert.ok(remaining.docs.every((row) => row.id > lastUid));
+    for (const caller of [banned, anonymous, missing, client('highschool'), client('student'), client('professor')]) {
+      await assertFails(getDocsFromServer(first(caller)));
     }
   });
 
@@ -167,7 +181,7 @@ test('FB-09 client permissions on a fresh, isolated Firestore emulator', async (
 
   await suite.test('all other collections and nested data stay deny-by-default even for admins', async () => {
     for (const path of ['enrollments/fixture', 'questions/fixture', 'answers/fixture',
-      'answerVotes/fixture', 'reports/fixture', '_internal/fixture', 'schools/school-one/private/entry']) {
+      'answerVotes/fixture', 'reports/fixture', '_internal/fixture', '_managedAccountLifecycle/fixture', 'schools/school-one/private/entry']) {
       await assertFails(get(admin, path));
       await assertFails(setDoc(doc(admin, path), { allowed: false }));
     }

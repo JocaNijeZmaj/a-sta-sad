@@ -85,6 +85,8 @@ Authorization uses the Auth UID and the current Firestore profile. Every protect
 
 Self-edits require a nonempty display name up to 100 characters and permit a string, null, or absent phone. They must use a server timestamp for `updatedAt`. Users cannot create or delete profiles or directly change privileged fields, including another user's role, status, or assignments. Catalog writes require the documented fields, string types, nonempty required text, and server audit timestamps. Edits preserve `createdAt` and a program's original `schoolId`.
 
+ID-06 paginates admin user reads by document ID. Privileged profile fields and account status remain callable-only. A deactivated account keeps its `users/{uid}` profile as `BANNED` so authorship and enrollment references remain intact. The backend records provisioning and permanent deactivation under private `_managedAccountLifecycle/{uid}` documents, which clients cannot read or write. [Account lifecycle and emulator verification](PRIVILEGED_ROLES.md#verify-android-user-management)
+
 The emulator-only `deleteCatalogEntry` callable checks active admin authorization and queries incoming references in the same transaction as deletion. For a school it checks programs, users, activities, and questions. For a program it checks assigned users. Direct client deletes are denied because Rules cannot query for incoming references. Future trusted writers that add references must check the parent in the same transaction as the write.
 
 ### Local verification

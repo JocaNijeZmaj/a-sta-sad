@@ -21,3 +21,9 @@ export const updateManagedIdentity = onCall((request) =>
 
 export const deleteCatalogEntry = onCall((request) =>
   localAccounts().deleteCatalogEntry(request.auth?.uid, request.data));
+
+export const getManagedAccountState = onCall((request) =>
+  localAccounts().getManagedAccountState(request.auth?.uid, request.data));
+
+export const changeManagedAccountStatus = onCall((request) =>
+  localAccounts().changeManagedAccountStatus(request.auth?.uid, request.data));

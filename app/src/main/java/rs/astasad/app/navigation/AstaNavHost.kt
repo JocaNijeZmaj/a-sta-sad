@@ -74,7 +74,8 @@ internal fun AstaNavHost(
     createActivityDetail: (String, UserProfile) -> ActivityDetailViewModel,
     createActivityForm: (UserProfile) -> ActivityCreateViewModel,
     editActivityForm: (String, UserProfile) -> ActivityEditViewModel,
-    manageActivities: (UserProfile, ActivityStatus) -> ActivityManagementViewModel
+    manageActivities: (UserProfile, ActivityStatus) -> ActivityManagementViewModel,
+    adminUsers: AdminUserTools? = null
 ) {
     val session by authViewModel.session.collectAsStateWithLifecycle()
     when (val currentSession = session) {
@@ -88,7 +89,7 @@ internal fun AstaNavHost(
                 key(profile.id, profile.role, profile.schoolId) {
                     SignedInNavHost(
                         profile, logout, authViewModel::signOut, activityFeedFactory, createActivityDetail,
-                        createActivityForm, editActivityForm, manageActivities
+                        createActivityForm, editActivityForm, manageActivities, adminUsers
                     )
                 }
             } else {
@@ -133,7 +134,8 @@ private fun SignedInNavHost(
     createActivityDetail: (String, UserProfile) -> ActivityDetailViewModel,
     createActivityForm: (UserProfile) -> ActivityCreateViewModel,
     editActivityForm: (String, UserProfile) -> ActivityEditViewModel,
-    manageActivities: (UserProfile, ActivityStatus) -> ActivityManagementViewModel
+    manageActivities: (UserProfile, ActivityStatus) -> ActivityManagementViewModel,
+    adminUsers: AdminUserTools?
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -141,6 +143,19 @@ private fun SignedInNavHost(
         it.route == backStackEntry?.destination?.route
     }
     val currentRoute = backStackEntry?.destination?.route
+    val userTools = adminUsers?.takeIf { profile.role == UserRole.ADMIN }
+    val showingUsers = currentRoute == ADMIN_USERS_ROUTE
+    val userEntry = backStackEntry?.takeIf { currentRoute == ADMIN_USER_ROUTE }
+    val userBusy = if (userEntry != null && userTools != null) {
+        val editor = remember(userEntry) { userTools.editor(userEntry, profile.id) }
+        val state by editor.state.collectAsStateWithLifecycle()
+        state.busy || state.createdUid != null
+    } else false
+    val openUsers: (() -> Unit)? = if (userTools == null) null else ({
+        if (navController.currentDestination?.route == AstaDestination.Dashboard.route) {
+            navController.navigate(ADMIN_USERS_ROUTE)
+        }
+    })
     val showingDetail = currentRoute == ACTIVITY_DETAIL_ROUTE
     val showingManage = currentRoute == MANAGE_ACTIVITIES_ROUTE
     val canManage = profile.canCreateActivity()
@@ -186,13 +201,15 @@ private fun SignedInNavHost(
 
     AstaAppScaffold(
         title = when {
+            showingUsers -> stringResource(R.string.admin_users_title)
+            userEntry != null -> stringResource(if (userEntry.isNewAdminUser()) R.string.add_user_title else R.string.admin_users_edit)
             showingManage -> stringResource(R.string.activity_manage_title)
             editEntry != null -> stringResource(R.string.activity_detail_edit)
             showingDetail -> stringResource(R.string.activity_detail_title)
             createEntry != null -> stringResource(R.string.activity_create_title)
             else -> selectedTab?.takeUnless { it == AstaDestination.Dashboard }?.let { stringResource(it.label) }
         },
-        onNavigateBack = if (showingDetail || showingManage || (createEntry != null && !creationBusy) || (editEntry != null && !editBusy)) {
+        onNavigateBack = if (showingUsers || (userEntry != null && !userBusy) || showingDetail || showingManage || (createEntry != null && !creationBusy) || (editEntry != null && !editBusy)) {
             { navController.popBackStack() }
         } else null,
         bottomBar = {
@@ -208,7 +225,9 @@ private fun SignedInNavHost(
         ) {
             composable(AstaDestination.Dashboard.route) {
                 when (profile.role) {
-                    UserRole.ADMIN -> AdminDashboardScreen(onCreateActivity = openCreate, onManageActivities = openManage)
+                    UserRole.ADMIN -> AdminDashboardScreen(
+                        onCreateActivity = openCreate, onManageActivities = openManage, onManageUsers = openUsers
+                    )
                     UserRole.PROFESSOR -> ProfessorDashboardScreen(onCreateActivity = openCreate, onManageActivities = openManage)
                     UserRole.STUDENT -> StudentDashboardScreen()
                     UserRole.HIGHSCHOOL_STUDENT -> HighSchoolDashboardScreen()
@@ -336,6 +355,7 @@ private fun SignedInNavHost(
                     }
                 )
             }
+            if (userTools != null) adminUserScreens(navController, profile.id, userTools)
             composable(AstaDestination.Forum.route) { ForumScreen() }
             composable(AstaDestination.Profile.route) { ProfileScreen(logout, onSignOut) }
         }

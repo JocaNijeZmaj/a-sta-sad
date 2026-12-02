@@ -11,6 +11,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import rs.astasad.app.data.repository.firebase.FirebaseActivityRepository
 import rs.astasad.app.data.repository.firebase.FirebaseAuthRepository
+import rs.astasad.app.data.repository.firebase.FirebaseAdminUserRepository
 import rs.astasad.app.data.repository.firebase.FirebaseSchoolRepository
 import rs.astasad.app.data.repository.firebase.FirestoreSessionProfileRepository
 import rs.astasad.app.features.auth.AuthViewModel
@@ -21,6 +22,7 @@ import rs.astasad.app.features.activities.ActivityDetailViewModel
 import rs.astasad.app.features.activities.ActivityEditViewModel
 import rs.astasad.app.features.activities.ActivityManagementViewModel
 import rs.astasad.app.navigation.AstaNavHost
+import rs.astasad.app.navigation.AdminUserTools
 import rs.astasad.app.ui.theme.AstaTheme
 
 class MainActivity : ComponentActivity() {
@@ -47,6 +49,9 @@ class MainActivity : ComponentActivity() {
         val profileViewModel = ViewModelProvider(this, profileFactory)[ProfileSessionViewModel::class.java]
         val activities = FirebaseActivityRepository(applicationContext)
         val schools = FirebaseSchoolRepository(applicationContext)
+        val adminUsers = if (FirebaseAdminUserRepository.isAvailable) {
+            AdminUserTools(FirebaseAdminUserRepository(applicationContext), schools)
+        } else null
         val activityFeedFactory = viewModelFactory {
             initializer {
                 ActivityFeedViewModel(activities, schools)
@@ -59,7 +64,8 @@ class MainActivity : ComponentActivity() {
                     createActivityDetail = { id, profile -> ActivityDetailViewModel(id, profile, activities, schools) },
                     createActivityForm = { profile -> ActivityCreateViewModel(profile, activities, schools) },
                     editActivityForm = { id, profile -> ActivityEditViewModel(id, profile, activities, schools) },
-                    manageActivities = { profile, status -> ActivityManagementViewModel(profile, status, activities, schools) }
+                    manageActivities = { profile, status -> ActivityManagementViewModel(profile, status, activities, schools) },
+                    adminUsers = adminUsers
                 )
             }
         }

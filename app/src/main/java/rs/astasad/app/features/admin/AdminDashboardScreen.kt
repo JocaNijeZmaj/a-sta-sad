@@ -19,7 +19,8 @@ import rs.astasad.app.ui.theme.AstaTheme
 @Composable
 fun AdminDashboardScreen(
     onCreateActivity: (() -> Unit)? = null,
-    onManageActivities: (() -> Unit)? = null
+    onManageActivities: (() -> Unit)? = null,
+    onManageUsers: (() -> Unit)? = null
 ) {
     AstaPlaceholderContent(
         title = stringResource(R.string.admin_dashboard_title),
@@ -36,7 +37,13 @@ fun AdminDashboardScreen(
                 onClick = onManageActivities, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium
             ) { Text(stringResource(R.string.activity_manage_title)) }
         }
-        AstaCard(modifier = Modifier.fillMaxWidth()) {
+        if (onManageUsers != null) {
+            AstaButton(
+                stringResource(R.string.admin_users_title), onClick = onManageUsers,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (onManageUsers == null) AstaCard(modifier = Modifier.fillMaxWidth()) {
             Text(
                 stringResource(R.string.admin_dashboard_section),
                 style = MaterialTheme.typography.titleMedium
@@ -54,7 +61,7 @@ fun AdminDashboardScreen(
 private fun AdminDashboardScreenPreview() {
     AstaTheme {
         AstaAppScaffold(title = null, bottomBar = {}) { modifier ->
-            Box(modifier) { AdminDashboardScreen(onCreateActivity = {}, onManageActivities = {}) }
+            Box(modifier) { AdminDashboardScreen(onCreateActivity = {}, onManageActivities = {}, onManageUsers = {}) }
         }
     }
 }

@@ -56,6 +56,36 @@ function provisioning(role, schoolId) {
   return { email: email(), displayName: 'Local managed account', role, ...(schoolId ? { schoolId } : {}) };
 }
 
+async function authCall(method, data) {
+  const response = await fetch(`${authOrigin}/identitytoolkit.googleapis.com/v1/accounts:${method}?key=local-test`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+    signal: AbortSignal.timeout(10_000),
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+async function onboard(address, uid) {
+  const reset = await authCall('sendOobCode', { requestType: 'PASSWORD_RESET', email: address });
+  assert.equal(reset.status, 200);
+  const codes = await fetch(`${authOrigin}/emulator/v1/projects/${project}/oobCodes`, {
+    signal: AbortSignal.timeout(10_000),
+  });
+  assert.equal(codes.status, 200);
+  const { oobCodes } = await codes.json();
+  const code = oobCodes.findLast((entry) => entry.email === address && entry.requestType === 'PASSWORD_RESET');
+  assert.ok(code, 'Expected an emulator password-reset code for the provisioned account.');
+  const password = randomUUID();
+  assert.equal((await authCall('resetPassword', { oobCode: code.oobCode, newPassword: password })).status, 200);
+  const login = await authCall('signInWithPassword', { email: address, password, returnSecureToken: true });
+  assert.equal(login.status, 200);
+  assert.equal(login.body.localId, uid);
+  return { token: login.body.idToken, password };
+}
+
+const revision = ({ updatedAt }) => ({ seconds: updatedAt.seconds, nanoseconds: updatedAt.nanoseconds });
+
 test('FB-07 uses isolated emulators and enforces its privileged write boundary', async (suite) => {
   assert.equal((await db.doc(bootstrapMarkerPath).get()).exists, false, 'Start with fresh emulator data');
   assert.equal((await users.limit(1).get()).empty, true, 'Start with fresh emulator data');
@@ -131,8 +161,8 @@ test('FB-07 uses isolated emulators and enforces its privileged write boundary',
 
   let managedAdmin;
   let professor;
-  await suite.test('active administrator provisions all three roles and duplicate email does not promote', async () => {
-    for (const role of ['PROFESSOR', 'STUDENT', 'ADMIN']) {
+  await suite.test('active administrator provisions and onboards all four roles without promoting duplicate emails', async () => {
+    for (const role of ['PROFESSOR', 'STUDENT', 'ADMIN', 'HIGHSCHOOL_STUDENT']) {
       const data = provisioning(role, role === 'PROFESSOR' ? 'school-one' : undefined);
       const response = await call('createPrivilegedAccount', data, admin.idToken);
       assert.equal(response.status, 200);
@@ -148,6 +178,8 @@ test('FB-07 uses isolated emulators and enforces its privileged write boundary',
       const account = await auth.getUser(uid);
       assert.equal(account.disabled, false);
       assert.equal(account.customClaims, undefined);
+      assert.equal((await db.doc(`_managedAccountLifecycle/${uid}`).get()).exists, false);
+      await onboard(data.email, uid);
     }
     const existingEmail = (await auth.getUser(ordinary.uid)).email;
     await expectRejection('createPrivilegedAccount', {
@@ -172,8 +204,6 @@ test('FB-07 uses isolated emulators and enforces its privileged write boundary',
     await expectRejection('updateManagedIdentity', {
       uid: professor, schoolId: null,
     }, admin.idToken, 400, 'INVALID_ARGUMENT');
-    await expectRejection('createPrivilegedAccount', provisioning('HIGHSCHOOL_STUDENT'), admin.idToken,
-      400, 'INVALID_ARGUMENT');
     await expectRejection('createPrivilegedAccount', provisioning('PROFESSOR'), admin.idToken,
       400, 'INVALID_ARGUMENT');
     const invalidSchool = provisioning('PROFESSOR', 'missing-school');
@@ -266,6 +296,78 @@ test('FB-07 uses isolated emulators and enforces its privileged write boundary',
     await adminProfile.update({ status: 'ACTIVE' });
     assert.equal((await call('deleteCatalogEntry', target, admin.idToken)).status, 200);
     assert.equal((await school.get()).exists, false);
+  });
+
+  await suite.test('ID-06 edits, bans, reactivates and deactivates while preserving UID references', async () => {
+    const input = provisioning('STUDENT');
+    const { uid } = (await call('createPrivilegedAccount', input, admin.idToken)).body.result;
+    const { token, password } = await onboard(input.email, uid);
+    const target = users.doc(uid);
+    const status = (action, current, caller = admin.idToken) => call(
+      'changeManagedAccountStatus', { uid, action, revision: revision(current) }, caller,
+    );
+    const previous = (await target.get()).data();
+    await expectRejection('changeManagedAccountStatus', { uid, action: 'BAN', revision: revision(previous) },
+      ordinary.idToken, 403, 'PERMISSION_DENIED');
+    const own = (await users.doc(admin.uid).get()).data();
+    await expectRejection('changeManagedAccountStatus', {
+      uid: admin.uid, action: 'BAN', revision: revision(own),
+    }, admin.idToken, 403, 'PERMISSION_DENIED');
+    let response = await call('updateManagedIdentity', {
+      uid, displayName: 'Edited profile', role: 'PROFESSOR', schoolId: 'school-one', phone: '+381 00 000 000',
+      revision: revision(previous),
+    }, admin.idToken);
+    assert.equal(response.status, 200);
+    const edited = (await target.get()).data();
+    assert.equal(edited.displayName, 'Edited profile');
+    assert.equal(edited.role, 'PROFESSOR');
+    assert.equal(edited.schoolId, 'school-one');
+    assert.equal(edited.phone, '+381 00 000 000');
+    assert.ok(edited.createdAt.isEqual(previous.createdAt));
+    response = await status('BAN', previous);
+    assert.equal(response.body.error.details, 'STALE_PROFILE');
+    assert.equal((await status('BAN', edited)).status, 200);
+    const banned = (await target.get()).data();
+    assert.equal(banned.status, 'BANNED');
+    assert.equal((await auth.getUser(uid)).disabled, false);
+    const catalog = await fetch(`http://127.0.0.1:8080/v1/projects/${project}/databases/(default)/documents/schools/school-one`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+    assert.equal(catalog.status, 403);
+    assert.equal((await status('REACTIVATE', banned)).status, 200);
+    const active = (await target.get()).data();
+    assert.equal(active.status, 'ACTIVE');
+    const enrollment = db.doc('enrollments/id06-history');
+    await enrollment.create({ studentId: uid });
+    assert.equal((await status('DEACTIVATE', active)).status, 200);
+    assert.equal((await target.get()).get('status'), 'BANNED');
+    assert.equal((await enrollment.get()).get('studentId'), uid);
+    assert.equal((await auth.getUser(uid)).disabled, true);
+    assert.equal((await authCall('signInWithPassword', { email: input.email, password, returnSecureToken: true })).status, 400);
+    const state = await call('getManagedAccountState', { uid }, admin.idToken);
+    assert.deepEqual(state.body.result, { uid, lifecycle: 'REMOVED', canSignIn: false });
+    assert.equal((await status('REACTIVATE', (await target.get()).data())).status, 400);
+  });
+
+  await suite.test('concurrent mutual bans cannot disable the last active admin', async () => {
+    const input = provisioning('ADMIN');
+    const { uid } = (await call('createPrivilegedAccount', input, admin.idToken)).body.result;
+    const { token } = await onboard(input.email, uid);
+    const first = users.doc(admin.uid);
+    const second = users.doc(uid);
+    const [a, b] = await Promise.all([first.get(), second.get()]);
+    const outcomes = await Promise.all([
+      call('changeManagedAccountStatus', { uid, action: 'BAN', revision: revision(b.data()) }, admin.idToken),
+      call('changeManagedAccountStatus', { uid: admin.uid, action: 'BAN', revision: revision(a.data()) }, token),
+    ]);
+    assert.deepEqual(outcomes.map(({ status }) => status).sort(), [200, 403]);
+    const administrators = await users.where('role', '==', 'ADMIN').get();
+    assert.equal(administrators.docs.filter((profile) => profile.get('status') === 'ACTIVE').length, 1);
+    // Restore the original fixture for the following bootstrap-marker check.
+    await first.update({ status: 'ACTIVE' });
+    await second.delete();
+    await auth.deleteUser(uid);
   });
 
   await suite.test('bootstrap marker survives removal of the first administrator', async () => {
