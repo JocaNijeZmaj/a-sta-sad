@@ -21,6 +21,7 @@ import rs.astasad.app.features.activities.ActivityFeedViewModel
 import rs.astasad.app.features.activities.ActivityCreateViewModel
 import rs.astasad.app.features.activities.ActivityDetailViewModel
 import rs.astasad.app.features.activities.MyEnrollmentsViewModel
+import rs.astasad.app.features.activities.ParticipantManagementViewModel
 import rs.astasad.app.features.activities.ActivityEditViewModel
 import rs.astasad.app.features.activities.ActivityManagementViewModel
 import rs.astasad.app.navigation.AstaNavHost
@@ -72,6 +73,9 @@ class MainActivity : ComponentActivity() {
                     editActivityForm = { id, profile -> ActivityEditViewModel(id, profile, activities, schools) },
                     manageActivities = { profile, status -> ActivityManagementViewModel(profile, status, activities, schools) },
                     adminUsers = adminUsers,
+                    createRoster = { id, profile ->
+                        ParticipantManagementViewModel(id, profile, activities, FirebaseEnrollmentRepository(applicationContext, profile.id))
+                    },
                     createMyEnrollments = { profile ->
                         MyEnrollmentsViewModel(
                             profile, FirebaseEnrollmentRepository(applicationContext, profile.id), activities, schools

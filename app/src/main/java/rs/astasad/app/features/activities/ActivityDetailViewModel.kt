@@ -45,7 +45,8 @@ internal data class ActivityDetailContent(
     val reservations: Int?,
     val unreservedSeats: Int?,
     val canEdit: Boolean,
-    val enrollment: ActivityEnrollmentUi? = null
+    val enrollment: ActivityEnrollmentUi? = null,
+    val canManageRoster: Boolean = false
 )
 
 internal data class ActivityEnrollmentUi(
@@ -79,6 +80,8 @@ internal class ActivityDetailViewModel(
     private var completionClock: Job? = null
 
     init { load() }
+
+    fun refreshAfterRoster() = load()
 
     fun retry() {
         if (_state.value is ActivityDetailState.Error || _state.value == ActivityDetailState.NotFound) load()
@@ -331,7 +334,8 @@ private fun activityDetailContent(
         organizerName = viewer.displayName.takeIf { viewer.id == activity.authorId && it.isNotBlank() },
         reservations = reservations,
         unreservedSeats = seats,
-        canEdit = manager && activity.status != ActivityStatus.REMOVED
+        canEdit = manager && activity.status != ActivityStatus.REMOVED,
+        canManageRoster = manager
     )
 }
 

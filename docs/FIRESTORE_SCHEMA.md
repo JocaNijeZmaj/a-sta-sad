@@ -74,7 +74,7 @@ The three counters are nonnegative backend-owned integers. Future client-facing 
 
 ## FB-13 enrollment transactions
 
-The local enrollment callables atomically update the canonical enrollment and its parent activity when seats change. The verified Auth UID owns every self-service operation. The current policy admits both active student roles. FB-14 reads an individual caller-owned record through a trusted callable. ACT-07 lists caller-owned records in pages of 25 using an `updatedAt` and document ID cursor. Firestore still denies direct enrollment reads and writes. See the [callable contracts, lifecycle decisions, and isolated emulator tests](ENROLLMENT_TRANSACTIONS.md).
+The local enrollment callables atomically update the canonical enrollment and its parent activity when seats change. The verified Auth UID owns every self-service operation. The current policy admits both active student roles. FB-14 reads an individual caller-owned record through a trusted callable. ACT-07 lists caller-owned records in pages of 25 using an `updatedAt` and document ID cursor. ACT-08 adds trusted activity-scoped roster reads and writes for active admins and owning-school professors. Roster lookup projects only UID and display name. Firestore still denies direct enrollment reads and writes. See the [callable contracts, lifecycle decisions, and isolated emulator tests](ENROLLMENT_TRANSACTIONS.md).
 
 ## FB-09 client permissions
 

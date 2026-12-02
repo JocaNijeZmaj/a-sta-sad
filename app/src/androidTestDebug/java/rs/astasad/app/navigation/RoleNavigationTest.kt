@@ -52,6 +52,7 @@ import rs.astasad.app.data.repository.ActivityRepository
 import rs.astasad.app.data.repository.EnrollmentRepository
 import rs.astasad.app.data.repository.EnrollmentCursor
 import rs.astasad.app.data.repository.EnrollmentPage
+import rs.astasad.app.data.repository.RosterPage
 import rs.astasad.app.data.repository.AdminUserAction
 import rs.astasad.app.data.repository.AdminUserPage
 import rs.astasad.app.data.repository.AdminUserRepository
@@ -67,6 +68,7 @@ import rs.astasad.app.features.activities.ActivityManagementViewModel
 import rs.astasad.app.features.activities.ActivityFeedViewModel
 import rs.astasad.app.features.activities.ActivityDetailViewModel
 import rs.astasad.app.features.activities.MyEnrollmentsViewModel
+import rs.astasad.app.features.activities.ParticipantManagementViewModel
 import rs.astasad.app.ui.theme.AstaTheme
 
 @RunWith(AndroidJUnit4::class)
@@ -365,6 +367,27 @@ class RoleNavigationTest {
         node(R.string.activity_enrollment_cancelled).assertDoesNotExist()
     }
 
+    @Test
+    fun professorOpensOwnRosterAndLiveRoleChangeClosesIt() {
+        val professor = setProfile(UserRole.PROFESSOR)
+        auth.uid.value = professor.id
+        render()
+        waitFor(R.string.professor_dashboard_title)
+        node(R.string.nav_activities).performClick()
+        val other = DemoData.publishedActivities.first { it.schoolId != professor.schoolId }
+        openActivity(other)
+        node(R.string.roster_title).assertDoesNotExist()
+        compose.onNodeWithContentDescription(text(R.string.nav_back)).performClick()
+        val own = DemoData.publishedActivities.first { it.schoolId == professor.schoolId }
+        openActivity(own)
+        scrollTo(text(R.string.roster_title))
+        node(R.string.roster_title).performClick()
+        waitFor(R.string.roster_empty)
+        profiles.observation.value = ProfileObservation.Verified(professor.copy(role = UserRole.STUDENT))
+        waitFor(R.string.student_dashboard_title)
+        node(R.string.roster_title).assertDoesNotExist()
+    }
+
     private fun render() {
         compose.runOnUiThread {
             authViewModel = AuthViewModel(auth)
@@ -432,6 +455,9 @@ class RoleNavigationTest {
                     adminUsers = AdminUserTools(FakeAdminUsers(), schools),
                     createMyEnrollments = { viewer ->
                         MyEnrollmentsViewModel(viewer, ownEnrollments(viewer), activities, schools)
+                    },
+                    createRoster = { id, viewer ->
+                        ParticipantManagementViewModel(id, viewer, activities, ownEnrollments(viewer), Clock.fixed(Instant.EPOCH, ZoneOffset.UTC))
                     }
                 )
             }
@@ -441,6 +467,8 @@ class RoleNavigationTest {
     private fun ownEnrollments(viewer: UserProfile): EnrollmentRepository =
         object : EnrollmentRepository by FakeEnrollmentRepository(viewer.id) {
             override suspend fun getOwnEnrollment(activityId: String) = studentEnrollments[viewer.id to activityId]
+            override suspend fun listParticipantPage(activityId: String, after: EnrollmentCursor?) =
+                RosterPage(emptyList())
             override suspend fun listOwnEnrollmentPage(after: EnrollmentCursor?) =
                 EnrollmentPage(studentEnrollments.values.filter { it.studentId == viewer.id })
 

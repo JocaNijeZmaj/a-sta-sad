@@ -16,6 +16,9 @@ import rs.astasad.app.data.repository.EnrollmentPage
 import rs.astasad.app.data.repository.EnrollmentFailure
 import rs.astasad.app.data.repository.EnrollmentFailure.Reason
 import rs.astasad.app.data.repository.EnrollmentRepository
+import rs.astasad.app.data.repository.ParticipantIdentity
+import rs.astasad.app.data.repository.RosterPage
+import rs.astasad.app.data.repository.RosterParticipant
 
 internal class FirebaseEnrollmentRepository(
     context: Context,
@@ -30,9 +33,7 @@ internal class FirebaseEnrollmentRepository(
     override suspend fun listOwnEnrollmentPage(after: EnrollmentCursor?): EnrollmentPage {
         val session = session()
         val request = JSONObject()
-        if (after != null) {
-            request.put("after", JSONObject().put("id", after.id).put("updatedAt", after.updatedAt.toWireTimestamp()))
-        }
+        if (after != null) request.put("after", after.toWireCursor())
         val result = call(session, "listOwnEnrollments", request)
         val rows = result.optJSONArray("enrollments") ?: throw EnrollmentFailure(Reason.INVALID_DATA)
         val items = List(rows.length()) { index ->
@@ -70,11 +71,71 @@ internal class FirebaseEnrollmentRepository(
             activityRequest(activityId).put("note", note ?: JSONObject.NULL).put("revision", revision.toWireTimestamp()))
     }
 
-    override suspend fun listParticipants(activityId: String): List<Enrollment> = rosterUnavailable()
-    override suspend fun addParticipant(activityId: String, studentId: String): Enrollment = rosterUnavailable()
-    override suspend fun removeParticipant(activityId: String, studentId: String): Unit = rosterUnavailable()
+    override suspend fun listParticipantPage(activityId: String, after: EnrollmentCursor?): RosterPage {
+        val request = activityRequest(activityId)
+        if (after != null) request.put("after", after.toWireCursor())
+        val result = call(session(), "listActivityParticipants", request)
+        val rows = result.optJSONArray("participants") ?: throw EnrollmentFailure(Reason.INVALID_DATA)
+        val items = List(rows.length()) { index ->
+            val row = rows.optJSONObject(index) ?: throw EnrollmentFailure(Reason.INVALID_DATA)
+            row.toRosterParticipant(activityId)
+        }
+        val hasMore = result.opt("hasMore") as? Boolean ?: throw EnrollmentFailure(Reason.INVALID_DATA)
+        val next = if (hasMore) {
+            val last = items.lastOrNull()?.enrollment ?: throw EnrollmentFailure(Reason.INVALID_DATA)
+            EnrollmentCursor(last.id, last.updatedAt)
+        } else null
+        return RosterPage(items, next)
+    }
 
-    private fun rosterUnavailable(): Nothing = throw EnrollmentFailure(Reason.UNAVAILABLE)
+    override suspend fun getParticipant(activityId: String, studentId: String): RosterParticipant? =
+        readParticipant(session(), activityId, studentId)
+
+    private suspend fun readParticipant(session: Session, activityId: String, studentId: String): RosterParticipant? {
+        val result = call(session, "getActivityParticipant", participantRequest(activityId, studentId))
+        if (result.has("participant") && result.isNull("participant")) return null
+        val row = result.optJSONObject("participant") ?: throw EnrollmentFailure(Reason.INVALID_DATA)
+        return row.toRosterParticipant(activityId, studentId)
+    }
+
+    override suspend fun lookupParticipant(activityId: String, email: String): ParticipantIdentity? {
+        val result = call(session(), "lookupActivityParticipant", activityRequest(activityId).put("email", email))
+        if (result.has("participant") && result.isNull("participant")) return null
+        val participant = result.optJSONObject("participant") ?: throw EnrollmentFailure(Reason.INVALID_DATA)
+        val id = (participant.opt("studentId") as? String)?.takeIf(::validCatalogId)
+            ?: throw EnrollmentFailure(Reason.INVALID_DATA)
+        val name = (participant.opt("displayName") as? String)?.takeIf { it.isNotBlank() }
+            ?: throw EnrollmentFailure(Reason.INVALID_DATA)
+        return ParticipantIdentity(id, name)
+    }
+
+    override suspend fun addParticipant(activityId: String, studentId: String): Enrollment {
+        val session = session()
+        mutate(
+            session, "addActivityParticipant", activityId, EnrollmentStatus.ACTIVE,
+            participantRequest(activityId, studentId), studentId
+        )
+        return try {
+            readParticipant(session, activityId, studentId)?.enrollment?.takeIf { it.status == EnrollmentStatus.ACTIVE }
+                ?: throw EnrollmentFailure(Reason.OUTCOME_UNKNOWN)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            throw EnrollmentFailure(Reason.OUTCOME_UNKNOWN)
+        }
+    }
+
+    override suspend fun removeParticipant(activityId: String, studentId: String, revision: Instant) {
+        mutate(
+            session(), "removeActivityParticipant", activityId, EnrollmentStatus.CANCELLED,
+            participantRequest(activityId, studentId).put("revision", revision.toWireTimestamp()), studentId
+        )
+    }
+
+    private fun participantRequest(activityId: String, studentId: String): JSONObject {
+        if (!validCatalogId(studentId)) throw EnrollmentFailure(Reason.INVALID_INPUT)
+        return activityRequest(activityId).put("studentId", studentId)
+    }
 
     private suspend fun readOwn(session: Session, activityId: String): Enrollment? {
         val result = call(session, "getOwnEnrollment", activityRequest(activityId))
@@ -84,10 +145,10 @@ internal class FirebaseEnrollmentRepository(
     }
 
     private suspend fun mutate(
-        session: Session, function: String, id: String, status: EnrollmentStatus, data: JSONObject
+        session: Session, function: String, id: String, status: EnrollmentStatus, data: JSONObject, studentId: String = session.uid
     ) {
         val result = call(session, function, data, mutating = true)
-        if (result.optString("activityId") != id || result.optString("enrollmentId") != canonicalEnrollmentId(id, session.uid) ||
+        if (result.optString("activityId") != id || result.optString("enrollmentId") != canonicalEnrollmentId(id, studentId) ||
             result.optString("status") != status.name || result.opt("changed") !is Boolean
         ) throw EnrollmentFailure(Reason.OUTCOME_UNKNOWN)
     }
@@ -114,6 +175,21 @@ internal class FirebaseEnrollmentRepository(
 
     private data class Session(val app: FirebaseApp, val uid: String)
 }
+
+private fun JSONObject.toRosterParticipant(activityId: String, expectedStudentId: String? = null): RosterParticipant {
+    val row = optJSONObject("enrollment") ?: throw EnrollmentFailure(Reason.INVALID_DATA)
+    val uid = (row.opt("studentId") as? String)?.takeIf(::validCatalogId) ?: throw EnrollmentFailure(Reason.INVALID_DATA)
+    if (expectedStudentId != null && uid != expectedStudentId) throw EnrollmentFailure(Reason.INVALID_DATA)
+    val name = when (val value = opt("displayName")) {
+        null, JSONObject.NULL -> null
+        is String -> value
+        else -> throw EnrollmentFailure(Reason.INVALID_DATA)
+    }
+    return RosterParticipant(row.toEnrollment(uid, activityId), name)
+}
+
+private fun EnrollmentCursor.toWireCursor() =
+    JSONObject().put("id", id).put("updatedAt", updatedAt.toWireTimestamp())
 
 private fun JSONObject.toEnrollment(uid: String, activityId: String): Enrollment {
     fun invalid(): Nothing = throw EnrollmentFailure(Reason.INVALID_DATA)
@@ -159,6 +235,7 @@ private fun canonicalEnrollmentId(activityId: String, uid: String): String {
 internal fun enrollmentFailureReason(status: String, detail: String?, http: Int, mutation: Boolean): Reason = when (detail) {
     "ALREADY_ENROLLED" -> Reason.ALREADY_ENROLLED
     "ACTIVITY_FULL" -> Reason.FULL
+    "INELIGIBLE_PARTICIPANT" -> Reason.INELIGIBLE_PARTICIPANT
     "ACTIVITY_UNPUBLISHED", "ACTIVITY_STARTED", "ENROLLMENT_CLOSED" -> Reason.CLOSED
     "ACTIVITY_ONGOING" -> Reason.NOT_ENDED
     "STALE_ENROLLMENT", "TRANSACTION_CONFLICT" -> Reason.CONFLICT

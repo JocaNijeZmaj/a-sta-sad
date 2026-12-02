@@ -45,3 +45,18 @@ export const getOwnEnrollment = onCall((request) =>
 
 export const listOwnEnrollments = onCall((request) =>
   enrollmentOperations(emulatorSdk().db).listOwn(request.auth?.uid, request.data));
+
+export const listActivityParticipants = onCall((request) =>
+  enrollmentOperations(emulatorSdk().db).listParticipants(request.auth?.uid, request.data));
+
+export const getActivityParticipant = onCall((request) =>
+  enrollmentOperations(emulatorSdk().db).getParticipant(request.auth?.uid, request.data));
+
+export const lookupActivityParticipant = onCall((request) =>
+  enrollmentOperations(emulatorSdk().db).lookupParticipant(request.auth?.uid, request.data));
+
+export const addActivityParticipant = onCall((request) =>
+  enrollmentOperations(emulatorSdk().db).addParticipant(request.auth?.uid, request.data));
+
+export const removeActivityParticipant = onCall((request) =>
+  enrollmentOperations(emulatorSdk().db).removeParticipant(request.auth?.uid, request.data));

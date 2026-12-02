@@ -47,6 +47,7 @@ internal fun ActivityDetailScreen(
     onCheckEnrollment: () -> Unit,
     onChangeEnrollment: (OwnEnrollmentAction, String) -> Unit,
     onEditActivity: ((String) -> Unit)? = null,
+    onManageRoster: ((String) -> Unit)? = null,
     @StringRes notice: Int? = null
 ) {
     Column(
@@ -72,7 +73,7 @@ internal fun ActivityDetailScreen(
                 AstaButton(stringResource(R.string.auth_retry), onClick = onRetry)
             }
             is ActivityDetailState.Content ->
-                ActivityDetailBody(state.details, onEditActivity, onEnroll, onCheckEnrollment, onChangeEnrollment)
+                ActivityDetailBody(state.details, onEditActivity, onManageRoster, onEnroll, onCheckEnrollment, onChangeEnrollment)
             is ActivityDetailState.RestrictedEnrollment -> {
                 Text(stringResource(R.string.enrollment_activity_unavailable), style = MaterialTheme.typography.titleMedium)
                 EnrollmentPanel(state.enrollment, onEnroll, onCheckEnrollment, onChangeEnrollment)
@@ -85,6 +86,7 @@ internal fun ActivityDetailScreen(
 private fun ActivityDetailBody(
     details: ActivityDetailContent,
     onEditActivity: ((String) -> Unit)?,
+    onManageRoster: ((String) -> Unit)?,
     onEnroll: () -> Unit,
     onCheckEnrollment: () -> Unit,
     onChangeEnrollment: (OwnEnrollmentAction, String) -> Unit
@@ -125,6 +127,9 @@ private fun ActivityDetailBody(
         }
     }
 
+    if (details.canManageRoster && onManageRoster != null) {
+        AstaButton(stringResource(R.string.roster_title), onClick = { onManageRoster(activity.id) })
+    }
     if (details.canEdit && onEditActivity != null) {
         AstaButton(stringResource(R.string.activity_detail_edit), onClick = { onEditActivity(activity.id) })
     }

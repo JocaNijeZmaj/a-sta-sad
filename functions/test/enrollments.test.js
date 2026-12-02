@@ -11,14 +11,14 @@ const profile = (role, extra = {}) => ({
   displayName: 'Fictional participant', email: 'student@example.invalid', role, status: 'ACTIVE', ...audit, ...extra,
 });
 const activity = (extra = {}) => ({
-  status: 'PUBLISHED', startsAt: stamp(10), endsAt: stamp(20), capacity: 1, reservedSeatCount: 0, ...audit, ...extra,
+  schoolId: 'school-one', status: 'PUBLISHED', startsAt: stamp(10), endsAt: stamp(20), capacity: 1, reservedSeatCount: 0, ...audit, ...extra,
 });
 const request = { activityId: 'example' };
 const enrollmentPath = (uid = 'student') => `enrollments/${pairId(request.activityId, uid)}`;
 const activityPath = 'activities/example';
 const revision = (timestamp) => ({ seconds: timestamp.seconds, nanoseconds: timestamp.nanoseconds });
 const enrollments = () => new Map([
-  ['users/student', profile('STUDENT')], ['users/highschool', profile('HIGHSCHOOL_STUDENT')],
+  ['users/student', profile('STUDENT')], ['users/highschool', profile('HIGHSCHOOL_STUDENT', { email: 'highschool@example.invalid' })],
   [activityPath, activity()],
 ]);
 
@@ -51,11 +51,20 @@ function setup(documents = enrollments()) {
         const get = async ({ path, query }) => {
           assert.equal(writes.length, 0, 'Firestore reads must precede writes.');
           if (query) {
-            assert.deepEqual([query.field, query.operator, query.maximum, query.order[0], query.order[1][1]],
-              ['studentId', '==', 26, ['updatedAt', 'desc'], 'desc']);
-            const docs = [...documents.entries()]
-              .filter(([key, data]) => key.startsWith(`${query.name}/`) && data.studentId === query.uid)
-              .map(([key, data]) => ({ id: key.split('/')[1], data: () => data }))
+            assert.equal(query.operator, '==');
+            const snapshot = ([key, data]) => ({
+              id: key.split('/')[1], data: () => data, get: (field) => data[field],
+            });
+            const matching = [...documents.entries()]
+              .filter(([key, data]) => key.startsWith(`${query.name}/`) && data[query.field] === query.uid)
+              .map(snapshot);
+            if (query.field === 'email') {
+              assert.equal(query.maximum, 2);
+              return { docs: matching.slice(0, query.maximum) };
+            }
+            assert.ok(['studentId', 'activityId'].includes(query.field));
+            assert.deepEqual([query.maximum, query.order[0], query.order[1][1]], [26, ['updatedAt', 'desc'], 'desc']);
+            const docs = matching
               .sort((a, b) => {
                 const aTime = a.data().updatedAt;
                 const bTime = b.data().updatedAt;
@@ -69,7 +78,7 @@ function setup(documents = enrollments()) {
           }
           reads.set(path, versions.get(path));
           const data = documents.get(path);
-          return { exists: data !== undefined, data: () => data };
+          return { id: path.split('/')[1], exists: data !== undefined, data: () => data };
         };
         const result = await callback({
           get,
@@ -391,4 +400,127 @@ test('FB-05 seed uses the same UTF-8 IDs, counters and active/cancelled/complete
   assert.ok(docs.get(row.path).createdAt.isEqual(createdAt));
   assert.equal(docs.get(row.path).status, 'ACTIVE');
   assert.equal(docs.get(`activities/${activityId}`).reservedSeatCount, 6);
+});
+
+function managerSetup() {
+  const db = setup();
+  db.replace('schools/school-one', { name: 'School one' });
+  db.replace('schools/school-two', { name: 'School two' });
+  db.replace('users/professor', profile('PROFESSOR', { schoolId: 'school-one', email: 'professor@example.invalid' }));
+  db.replace('users/other-professor', profile('PROFESSOR', { schoolId: 'school-two', email: 'other-professor@example.invalid' }));
+  db.replace('users/admin', profile('ADMIN', { email: 'admin@example.invalid' }));
+  db.replace('users/banned', profile('ADMIN', { status: 'BANNED', email: 'banned@example.invalid' }));
+  return db;
+}
+
+test('roster authorization is activity scoped and lookup only returns the minimum eligible identity', async () => {
+  const db = managerSetup();
+  const lookup = { ...request, email: ' STUDENT@EXAMPLE.INVALID ' };
+  assert.deepEqual(await db.lookupParticipant('professor', lookup), {
+    participant: { studentId: 'student', displayName: 'Fictional participant' },
+  });
+  assert.deepEqual(await db.lookupParticipant('admin', { ...request, email: 'admin@example.invalid' }),
+    { participant: null });
+  assert.deepEqual(await db.lookupParticipant('professor', { ...request, email: 'missing@example.invalid' }),
+    { participant: null });
+  for (const uid of ['student', 'highschool', 'banned', 'missing', 'other-professor']) {
+    await rejects(db.lookupParticipant(uid, lookup), 'permission-denied');
+    await rejects(db.listParticipants(uid, request), 'permission-denied');
+    await rejects(db.addParticipant(uid, { ...request, studentId: 'student' }), 'permission-denied');
+  }
+  await rejects(db.lookupParticipant(null, lookup), 'unauthenticated');
+  await rejects(db.lookupParticipant('professor', { ...request, email: 'student' }), 'invalid-argument');
+  db.replace(activityPath, activity({ schoolId: 'school-two' }));
+  assert.equal((await db.addParticipant('admin', { ...request, studentId: 'highschool' })).status, 'ACTIVE');
+  await rejects(db.getParticipant('professor', { ...request, studentId: 'highschool' }), 'permission-denied');
+  const roster = (await db.listParticipants('admin', request)).participants;
+  assert.equal(roster.length, 1);
+  assert.deepEqual(Object.keys(roster[0]).sort(), ['displayName', 'enrollment']);
+  assert.equal(roster[0].enrollment.studentId, 'highschool');
+  assert.equal(roster[0].displayName, 'Fictional participant');
+  assert.deepEqual(await db.getParticipant('admin', { ...request, studentId: 'student' }), { participant: null });
+});
+
+test('manager enrollment reuses the same canonical document, eligibility, status and capacity guards', async () => {
+  const db = managerSetup();
+  const target = { ...request, studentId: 'student' };
+  for (const studentId of ['banned', 'admin', 'missing', 'professor']) {
+    await rejects(db.addParticipant('professor', { ...target, studentId }), 'permission-denied', 'INELIGIBLE_PARTICIPANT');
+  }
+  for (const status of ['CANCELLED', 'REMOVED']) {
+    db.replace(activityPath, activity({ status }));
+    await rejects(db.addParticipant('professor', target), 'failed-precondition', 'ACTIVITY_UNPUBLISHED');
+  }
+  db.replace(activityPath, activity());
+  await db.addParticipant('professor', target);
+  await rejects(db.enroll('student', request), 'already-exists', 'ALREADY_ENROLLED');
+  await rejects(db.addParticipant('admin', target), 'already-exists', 'ALREADY_ENROLLED');
+  await rejects(db.addParticipant('professor', { ...target, studentId: 'highschool' }), 'resource-exhausted', 'ACTIVITY_FULL');
+  assert.equal(db.seats(), 1);
+});
+
+test('manager removal and student cancellation serialize and preserve the original enrollment', async () => {
+  const db = managerSetup();
+  const target = { ...request, studentId: 'student' };
+  await db.addParticipant('professor', target);
+  const original = db.enrollment();
+  const removal = { ...target, revision: revision(original.updatedAt) };
+  for (const uid of ['other-professor', 'student', 'highschool', 'banned', 'missing']) {
+    await rejects(db.removeParticipant(uid, removal), 'permission-denied');
+  }
+  const concurrent = await Promise.all([
+    db.removeParticipant('professor', removal), db.cancel('student', db.cancelData()),
+  ]);
+  assert.deepEqual(concurrent.map((result) => result.changed).sort(), [false, true]);
+  assert.equal(db.seats(), 0);
+  const cancelled = db.enrollment();
+  assert.equal(cancelled.createdAt, original.createdAt);
+  assert.equal(cancelled.studentId, original.studentId);
+  assert.ok(cancelled.cancellationReason);
+  assert.equal((await db.removeParticipant('admin', removal)).changed, false);
+  assert.equal(db.enrollment(), cancelled);
+
+  await db.enroll('student', request);
+  await rejects(db.removeParticipant('admin', removal), 'failed-precondition', 'STALE_ENROLLMENT');
+  db.time(stamp(20));
+  await db.complete('student', db.completeData());
+  await rejects(db.removeParticipant('admin', { ...target, revision: revision(db.enrollment().updatedAt) }),
+    'failed-precondition', 'ENROLLMENT_CLOSED');
+  assert.equal(db.seats(), 1);
+});
+
+test('a retried roster transaction sees concurrent capacity and professor assignment changes', async () => {
+  for (const [beforeCommit, code] of [
+    [(db) => db.replace(activityPath, activity({ reservedSeatCount: 1 })), 'resource-exhausted'],
+    [(db) => db.replace('users/professor', profile('PROFESSOR', { schoolId: 'school-two' })), 'permission-denied'],
+  ]) {
+    const db = managerSetup();
+    db.replace(activityPath, activity({ capacity: 2, reservedSeatCount: 1 }));
+    db.beforeCommit(() => beforeCommit(db));
+    await rejects(db.addParticipant('professor', { ...request, studentId: 'student' }), code);
+    assert.equal(db.seats(), 1);
+    assert.equal(db.enrollment(), undefined);
+  }
+});
+
+test('roster pagination uses the activity scope and retains historical rows at tied timestamps', async () => {
+  const db = managerSetup();
+  for (let index = 0; index < 27; index++) {
+    const studentId = `fixture-${index}`;
+    const id = pairId(request.activityId, studentId);
+    db.replace(`enrollments/${id}`, { ...audit, ...request, studentId, status: 'CANCELLED' });
+  }
+  const first = await db.listParticipants('professor', request);
+  assert.equal(first.hasMore, true);
+  assert.equal(first.participants.length, 25);
+  const { id, updatedAt } = first.participants.at(-1).enrollment;
+  const next = await db.listParticipants('professor', { ...request, after: { id, updatedAt } });
+  assert.equal(next.hasMore, false);
+  assert.equal(next.participants.length, 2);
+  const all = [...first.participants, ...next.participants];
+  assert.equal(new Set(all.map((row) => row.enrollment.id)).size, 27);
+  assert.ok(all.every((row) => row.displayName === null));
+  await rejects(db.listParticipants('professor', { ...request, after: {
+    id: pairId('other-activity', 'student'), updatedAt,
+  } }), 'invalid-argument');
 });

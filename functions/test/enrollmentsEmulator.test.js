@@ -255,6 +255,64 @@ test('FB-13 callable transactions with the isolated Firebase Emulator Suite', { 
     assert.equal((await capacity.get()).get('reservedSeatCount'), updated.reservedSeatCount);
   });
 
+  await suite.test('ACT-08 scoped roster, capacity race and shared cancellation work over authenticated callables', async () => {
+    const own = await newActivity('act08-own', { schoolId: 'fb05-school-01', capacity: 2 });
+    const other = await newActivity('act08-other', { schoolId: 'fb05-school-02' });
+    const payload = (activity) => ({ activityId: activity.id });
+    for (const uid of [student, highschool, professor]) {
+      failure(await invoke('listActivityParticipants', uid, payload(other)), 403, 'PERMISSION_DENIED');
+      failure(await invoke('addActivityParticipant', uid, { ...payload(other), studentId: student }), 403, 'PERMISSION_DENIED');
+    }
+    assert.equal((await invoke('listActivityParticipants', admin, payload(other))).status, 200);
+    assert.equal((await invoke('addActivityParticipant', admin, { ...payload(other), studentId: student })).status, 200);
+
+    const lookup = await invoke('lookupActivityParticipant', professor, {
+      ...payload(own), email: `${student}@example.invalid`,
+    });
+    assert.equal(lookup.status, 200);
+    assert.equal(lookup.body.result.participant.studentId, student);
+    assert.deepEqual(Object.keys(lookup.body.result.participant).sort(), ['displayName', 'studentId']);
+    failure(await invoke('addActivityParticipant', professor, { ...payload(own), studentId: admin }),
+      403, 'PERMISSION_DENIED', 'INELIGIBLE_PARTICIPANT');
+
+    assert.equal((await invoke('addActivityParticipant', professor, { ...payload(own), studentId: student })).status, 200);
+    failure(await invoke('addActivityParticipant', professor, { ...payload(own), studentId: student }),
+      409, 'ALREADY_EXISTS', 'ALREADY_ENROLLED');
+    const [add, edit] = await Promise.all([
+      invoke('addActivityParticipant', professor, { ...payload(own), studentId: highschool }),
+      changeDocument(tokens.get(professor), own.path, { capacity: { integerValue: '1' } }),
+    ]);
+    const contents = (await own.get()).data();
+    if (add.status === 200) {
+      assert.equal(edit.status, 403);
+      assert.equal(contents.capacity, 2);
+      assert.equal(contents.reservedSeatCount, 2);
+    } else {
+      failure(add, 429, 'RESOURCE_EXHAUSTED', 'ACTIVITY_FULL');
+      assert.equal(edit.status, 200);
+      assert.equal(contents.capacity, 1);
+      assert.equal(contents.reservedSeatCount, 1);
+    }
+
+    const roster = await invoke('listActivityParticipants', professor, payload(own));
+    assert.equal(roster.status, 200);
+    assert.equal(roster.body.result.participants.length, contents.reservedSeatCount);
+    const original = await row(own.id, student).get();
+    const target = { ...payload(own), studentId: student, revision: revision(original) };
+    const matched = await invoke('getActivityParticipant', professor, { ...payload(own), studentId: student });
+    assert.deepEqual(matched.body.result.participant.enrollment.updatedAt, target.revision);
+    const results = await Promise.all([
+      invoke('removeActivityParticipant', professor, target),
+      invoke('cancelEnrollment', student, { ...payload(own), reason: 'Promena rasporeda', revision: target.revision }),
+    ]);
+    assert.deepEqual(results.map(({ body }) => body.result?.changed).sort(), [false, true]);
+    assert.equal((await own.get()).get('reservedSeatCount'), contents.reservedSeatCount - 1);
+    const cancelled = await row(own.id, student).get();
+    assert.equal(cancelled.get('status'), 'CANCELLED');
+    assert.ok(cancelled.get('createdAt').isEqual(original.get('createdAt')));
+    assert.equal((await invoke('removeActivityParticipant', professor, target)).body.result?.changed, false);
+  });
+
   await suite.test('an existing FB-05 canonical record can be reactivated without losing creation history', async () => {
     const activity = activities.doc('fb05-activity-04');
     const snapshot = await enrollments.where('activityId', '==', activity.id).get();

@@ -5,6 +5,9 @@ import rs.astasad.app.data.model.Enrollment
 import rs.astasad.app.data.repository.EnrollmentRepository
 import rs.astasad.app.data.repository.EnrollmentCursor
 import rs.astasad.app.data.repository.EnrollmentPage
+import rs.astasad.app.data.repository.ParticipantIdentity
+import rs.astasad.app.data.repository.RosterPage
+import rs.astasad.app.data.repository.RosterParticipant
 
 internal class FakeEnrollmentRepository(private val demoUserId: String) : EnrollmentRepository {
     override suspend fun listOwnEnrollmentPage(after: EnrollmentCursor?): EnrollmentPage {
@@ -25,7 +28,9 @@ internal class FakeEnrollmentRepository(private val demoUserId: String) : Enroll
     override suspend fun cancelOwnEnrollment(activityId: String, reason: String, revision: Instant): Unit = unsupportedDemoOperation()
     override suspend fun completeOwnEnrollment(activityId: String, note: String?, revision: Instant): Unit = unsupportedDemoOperation()
 
-    override suspend fun listParticipants(activityId: String): List<Enrollment> = unsupportedDemoOperation()
+    override suspend fun listParticipantPage(activityId: String, after: EnrollmentCursor?): RosterPage = unsupportedDemoOperation()
+    override suspend fun getParticipant(activityId: String, studentId: String): RosterParticipant? = unsupportedDemoOperation()
+    override suspend fun lookupParticipant(activityId: String, email: String): ParticipantIdentity? = unsupportedDemoOperation()
     override suspend fun addParticipant(activityId: String, studentId: String): Enrollment = unsupportedDemoOperation()
-    override suspend fun removeParticipant(activityId: String, studentId: String): Unit = unsupportedDemoOperation()
+    override suspend fun removeParticipant(activityId: String, studentId: String, revision: Instant): Unit = unsupportedDemoOperation()
 }

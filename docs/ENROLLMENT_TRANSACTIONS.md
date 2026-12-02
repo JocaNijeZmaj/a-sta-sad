@@ -35,7 +35,21 @@ For cancellation and completion, pass `revision: {seconds, nanoseconds}` from th
 - A still-active enrollment can be cancelled after the start, end, cancellation, or soft removal of the activity. Cancellation permits seat release while keeping the activity and enrollment documents. Completion requires `PUBLISHED` and server time at or after `endsAt`.
 - Each changed document receives a Firestore server timestamp. Reopening a cancelled enrollment preserves its ID and `createdAt` and clears its previous notes as specified by FB-04. The current document stores the latest lifecycle state. A full audit trail across repeated enrollment cycles would require a separate history mechanism.
 - The activity counter represents active plus completed enrollments. The transaction validates its stored range and rejects contradictory canonical records. Server writers must preserve this invariant. A backfill or repair for legacy drift belongs to an operator task. The activity read serializes against FB-12 capacity, date, and status updates. The trusted clock is checked after the transaction reads, on every retry.
-- ACT-08 needs separate trusted roster operations. An active admin may manage any school, and an active professor may manage only their assigned school. Read the actor profile, target profile, activity, canonical enrollment, and capacity state in the transaction. Check a target participant's eligibility independently for additions. Apply the same capacity and date gates to add/reactivate, and transition only an active enrollment to cancelled when removing a participant. Record a reason and the acting manager in the future audit design. Limit roster reads and participant details to the authorized school scope.
+## ACT-08 roster contracts
+
+Use the same authenticated callable envelope. The backend checks an active administrator or an active professor assigned to the activity’s school inside every roster transaction. It checks the target’s active student or high-school student profile independently before adding them.
+
+| Callable | Data | Result |
+| --- | --- | --- |
+| `listActivityParticipants` | `{activityId, after?}` | `{participants, hasMore}` with up to 25 rows. Each row contains the enrollment and permitted display name. Cursor fields are the last enrollment’s `id` and `updatedAt`. |
+| `getActivityParticipant` | `{activityId, studentId}` | `{participant: row}` or `{participant: null}`. Used to reconcile a timed-out write. |
+| `lookupActivityParticipant` | `{activityId, email}` | `{participant: {studentId, displayName}}` or `{participant: null}` for missing, ambiguous, or ineligible matches. Requires an exact address and an open published activity. |
+| `addActivityParticipant` | `{activityId, studentId}` | Standard mutation result. Creates or reactivates one canonical enrollment and reserves one seat. |
+| `removeActivityParticipant` | `{activityId, studentId, revision}` | Standard mutation result. Cancels an active enrollment, stores an organizer cancellation note, and releases one seat. Cancelled requests are idempotent and completed records are terminal. |
+
+The roster includes cancelled and completed rows for participation history. Identity projection includes the participant’s name and enrollment UID. The callable responses exclude email, phone, and full user profiles. Roster management writes reuse the FB-13 status and counter transaction, including stale revision checks on removal. Capacity changes reuse the existing FB-12 activity edit transaction and its optimistic activity revision. It rereads the activity and permissions before updating capacity, so a concurrent enrollment can force an edit to reload or fail. Reservation counters remain backend-managed.
+
+The cancellation note identifies the organizer action. A durable per-action audit trail with the specific manager UID remains future work.
 
 ## Verify locally
 
@@ -78,7 +92,7 @@ Start the Auth, Firestore, and Functions emulators with project `a-sta-sad-dev`,
      "-Pandroid.testInstrumentationRunnerArguments.fb14SeedPassword=$FB05_EMULATOR_PASSWORD"
    ```
 
-On a write timeout, Activity Details refreshes the activity and reads the caller's enrollment. An unresolved result offers **Proveri stanje prijave**, which performs reads. After another successful check confirms no active enrollment and available capacity, a user can explicitly submit again. The canonical backend transaction still arbitrates concurrent requests. Release and cloud-routed debug builds show that the enrollment service is unavailable. ACT-07 adds **Profil → Moje prijave** for both eligible student roles. **Učitaj još** advances the cursor, and **Osveži prijave** restarts from the first page. Activity names, schedules, and school names come through existing permitted reads. An unpublished or missing activity has a restricted details screen for its owner. The screen shows the enrollment and still permits cancellation of an active enrollment when the trusted backend can resolve its activity. Roster operations belong to ACT-08.
+On a write timeout, Activity Details refreshes the activity and reads the caller's enrollment. An unresolved result offers **Proveri stanje prijave**, which performs reads. After another successful check confirms no active enrollment and available capacity, a user can explicitly submit again. The canonical backend transaction still arbitrates concurrent requests. Release and cloud-routed debug builds show that the enrollment service is unavailable. ACT-07 adds **Profil → Moje prijave** for both eligible student roles. **Učitaj još** advances the cursor, and **Osveži prijave** restarts from the first page. Activity names, schedules, and school names come through existing permitted reads. An unpublished or missing activity has a restricted details screen for its owner. The screen shows the enrollment and still permits cancellation of an active enrollment when the trusted backend can resolve its activity.
 
 ### Verify cancellation and completion
 
@@ -87,3 +101,10 @@ On a write timeout, Activity Details refreshes the activity and reads the caller
 3. Enroll in a second activity before it starts. Verify **Označi kao završeno** is unavailable while the activity is pending. In a separate admin session, edit the activity to a schedule that has already ended and keep it published. Reopen the enrollment, mark it complete, and leave the comment empty. Verify **Učešće je završeno** and an unchanged reserved count.
 4. Where two sessions use the same participant account, open the same enrollment in both. Cancel and re-enroll from the first session while the activity is open. Confirm cancellation in the second session using its old revision. It should ask you to check the current state, and the newer enrollment should retain its seat.
 5. Repeat with a seeded high-school student. Verify the history entry is absent in admin and professor profiles. For a cancelled or removed activity with a retained active enrollment, open its enrollment from history and verify the restricted view supports cancellation without revealing the activity's protected fields.
+
+### Verify the roster
+
+1. In a seeded local session, sign in as `fb05-professor-01@example.invalid`. From the professor dashboard choose **Upravljaj aktivnostima**, open an upcoming activity for `fb05-school-01`, and tap **Upravljaj učesnicima**. Use an activity with a free seat, or create a disposable one.
+2. Enter `fb05-highschool-01@example.invalid` or another eligible seeded address that is currently absent from the roster. Confirm **Pronađi učesnika** shows only the participant’s name, then press **Dodaj učesnika**. Check the roster and reserved count.
+3. Try lowering capacity below the reservation count and verify the edit is blocked. Save a valid capacity, then confirm **Ukloni učesnika** on an active row. Check that one seat returns and the cancelled row remains visible. Back from the roster refreshes the activity details.
+4. Open another school’s activity from the shared feed as the professor and verify the roster action is absent. Repeat as an admin to verify authorized cross-school access, then check that both student roles have no roster action. The isolated emulator suite exercises direct callable denials and a concurrent removal and self-cancellation.
