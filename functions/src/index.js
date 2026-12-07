@@ -1,4 +1,5 @@
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import { mutateAnswer } from './answers.js';
 import { saveActivitySchedule } from './activitySchedule.js';
 import { localAdminSdk } from './adminSdk.js';
 import { enrollmentOperations } from './enrollments.js';
@@ -64,3 +65,12 @@ export const removeActivityParticipant = onCall((request) =>
 
 export const updateActivitySchedule = onCall((request) =>
   saveActivitySchedule(emulatorSdk().db, request.auth?.uid, request.data));
+
+export const publishAnswer = onCall((request) =>
+  mutateAnswer(emulatorSdk().db, request.auth?.uid, 'publish', request.data));
+
+export const editOwnAnswer = onCall((request) =>
+  mutateAnswer(emulatorSdk().db, request.auth?.uid, 'edit', request.data));
+
+export const removeOwnAnswer = onCall((request) =>
+  mutateAnswer(emulatorSdk().db, request.auth?.uid, 'remove', request.data));

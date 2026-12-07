@@ -3,6 +3,7 @@ package rs.astasad.app.navigation
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -23,6 +24,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
@@ -36,6 +38,7 @@ import rs.astasad.app.data.demo.FakeActivityRepository
 import rs.astasad.app.data.demo.FakeEnrollmentRepository
 import rs.astasad.app.data.demo.FakeSchoolRepository
 import rs.astasad.app.data.demo.FakeQuestionRepository
+import rs.astasad.app.data.demo.FakeAnswerRepository
 import rs.astasad.app.data.model.AccountStatus
 import rs.astasad.app.data.model.ActivityStatus
 import rs.astasad.app.data.model.ActivityTimeSlot
@@ -70,6 +73,7 @@ import rs.astasad.app.data.repository.ProfileObservation
 import rs.astasad.app.data.repository.SessionProfileRepository
 import rs.astasad.app.features.auth.AuthViewModel
 import rs.astasad.app.features.forum.ForumViewModel
+import rs.astasad.app.features.forum.QuestionDetailViewModel
 import rs.astasad.app.ui.components.activitySchedule
 import rs.astasad.app.features.auth.ProfileSessionViewModel
 import rs.astasad.app.features.activities.ActivityCreateViewModel
@@ -91,6 +95,7 @@ class RoleNavigationTest {
     private val studentEnrollments = mutableMapOf<Pair<String, String>, Enrollment>()
     private val editedActivities = mutableMapOf<String, PromoActivity>()
     private var createdActivity: PromoActivity? = null
+    private var pendingCancellation: CompletableDeferred<Unit>? = null
     private lateinit var authViewModel: AuthViewModel
     private lateinit var profileViewModel: ProfileSessionViewModel
 
@@ -257,6 +262,47 @@ class RoleNavigationTest {
     }
 
     @Test
+    fun questionDetailsKeepSearchOnBackAndCloseOnLiveRoleChange() {
+        val profile = setProfile(UserRole.STUDENT)
+        auth.uid.value = profile.id
+        render()
+        waitFor(R.string.student_dashboard_title)
+        node(R.string.nav_forum).performClick()
+        waitFor(R.string.forum_title)
+        val question = DemoData.publishedQuestions.first { it.acceptedAnswerId != null }
+        val search = question.title.dropLast(1)
+        enter(R.string.forum_search, search)
+        val card = hasText(question.title) and hasClickAction()
+        compose.onNode(hasScrollAction()).performScrollToNode(card)
+        compose.onNode(card).performClick()
+        waitFor(R.string.question_detail_title)
+        scrollTo(question.body)
+        compose.onNodeWithText(question.body).assertIsDisplayed()
+        scrollTo(text(R.string.answer_accepted))
+        node(R.string.answer_accepted).assertIsDisplayed()
+        compose.onNodeWithContentDescription(text(R.string.nav_back)).performClick()
+        waitFor(R.string.forum_title)
+        scrollTo(text(R.string.forum_search))
+        compose.onNode(hasSetTextAction() and hasText(search)).assertExists()
+
+        compose.onNode(hasScrollAction()).performScrollToNode(card)
+        compose.onNode(card).performClick()
+        waitFor(R.string.question_detail_title)
+        profiles.observation.value = ProfileObservation.Verified(profile.copy(role = UserRole.HIGHSCHOOL_STUDENT))
+        waitFor(R.string.high_school_dashboard_title)
+        node(R.string.question_detail_title).assertDoesNotExist()
+        node(R.string.answer_publish).assertDoesNotExist()
+        node(R.string.nav_forum).performClick()
+        waitFor(R.string.forum_title)
+        compose.onNode(hasScrollAction()).performScrollToNode(card)
+        compose.onNode(card).performClick()
+        waitFor(R.string.question_detail_title)
+        auth.uid.value = null
+        waitFor(R.string.auth_sign_in)
+        node(R.string.question_detail_title).assertDoesNotExist()
+    }
+
+    @Test
     fun adminPublicationOpensTheCreatedDetailAndBackSkipsTheForm() {
         val profile = setProfile(UserRole.ADMIN)
         auth.uid.value = profile.id
@@ -368,6 +414,28 @@ class RoleNavigationTest {
     }
 
     @Test
+    fun savedActivityEditRefreshesTheSharedFeed() {
+        val admin = setProfile(UserRole.ADMIN)
+        auth.uid.value = admin.id
+        render()
+        waitFor(R.string.admin_dashboard_title)
+        node(R.string.nav_activities).performClick()
+        val activity = DemoData.publishedActivities.first()
+        val newTitle = "Ažurirani naslov aktivnosti"
+        openActivity(activity)
+        openEdit()
+        val field = text(R.string.activity_create_name)
+        compose.onNode(hasSetTextAction() and hasText(field)).performTextReplacement(newTitle)
+        scrollTo(text(R.string.activity_edit_save))
+        node(R.string.activity_edit_save).performClick()
+        waitFor(R.string.activity_edit_success)
+        compose.onNodeWithContentDescription(text(R.string.nav_back)).performClick()
+        waitFor(R.string.nav_activities)
+        scrollTo(newTitle)
+        compose.onNodeWithText(newTitle).assertIsDisplayed()
+    }
+
+    @Test
     fun adminUserEditorClosesWhenTheLiveProfileLosesAdminRole() {
         val admin = setProfile(UserRole.ADMIN)
         auth.uid.value = admin.id
@@ -393,7 +461,8 @@ class RoleNavigationTest {
         render()
         waitFor(R.string.high_school_dashboard_title)
         node(R.string.nav_activities).performClick()
-        val activity = DemoData.publishedActivities.first { (it.reservedSeatCount ?: it.capacity) < it.capacity }
+        val activity = DemoData.publishedActivities.first().copy(reservedSeatCount = 0)
+            .also { editedActivities[it.id] = it }
         openActivity(activity)
         waitFor(R.string.activity_enrollment_apply)
         scrollTo(text(R.string.activity_enrollment_apply))
@@ -412,10 +481,13 @@ class RoleNavigationTest {
     fun myEnrollmentsOpensDetailsConfirmsCancellationAndRefreshesOnBack() {
         val student = setProfile(UserRole.STUDENT)
         auth.uid.value = student.id
-        val activity = DemoData.publishedActivities.first { (it.reservedSeatCount ?: it.capacity) < it.capacity }
+        val activity = DemoData.publishedActivities.first().copy(reservedSeatCount = 0)
+            .also { editedActivities[it.id] = it }
         studentEnrollments[student.id to activity.id] = Enrollment(
             "fixture-own", activity.id, student.id, EnrollmentStatus.ACTIVE, Instant.EPOCH, Instant.EPOCH
         )
+        val cancellation = CompletableDeferred<Unit>()
+        pendingCancellation = cancellation
         render()
         waitFor(R.string.student_dashboard_title)
         node(R.string.nav_profile).performClick()
@@ -431,6 +503,11 @@ class RoleNavigationTest {
         val reason = text(R.string.enrollment_cancel_reason)
         compose.onNode(hasSetTextAction() and hasText(reason)).performTextInput("Promena rasporeda")
         node(R.string.activity_edit_confirm).performClick()
+        waitFor(R.string.activity_enrollment_submitting)
+        compose.onNodeWithContentDescription(text(R.string.nav_back)).assertDoesNotExist()
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        node(R.string.activity_detail_title).assertExists()
+        cancellation.complete(Unit)
         waitFor(R.string.activity_enrollment_cancelled)
         compose.onNodeWithContentDescription(text(R.string.nav_back)).performClick()
         waitFor(R.string.activity_enrollment_cancelled)
@@ -525,6 +602,9 @@ class RoleNavigationTest {
                     editActivityForm = { id, viewer -> ActivityEditViewModel(id, viewer, activities, schools) },
                     manageActivities = { viewer, status -> ActivityManagementViewModel(viewer, status, activities, schools) },
                     createForum = { viewer -> ForumViewModel(viewer, questions, schools) },
+                    createQuestionDetail = { id, viewer ->
+                        QuestionDetailViewModel(id, viewer, questions, FakeAnswerRepository(), schools)
+                    },
                     adminUsers = AdminUserTools(FakeAdminUsers(), schools),
                     createMyEnrollments = { viewer ->
                         MyEnrollmentsViewModel(viewer, ownEnrollments(viewer), activities, schools)
@@ -550,6 +630,7 @@ class RoleNavigationTest {
             ).also { studentEnrollments[viewer.id to activityId] = it }
 
             override suspend fun cancelOwnEnrollment(activityId: String, reason: String, revision: Instant) {
+                pendingCancellation?.await()
                 val key = viewer.id to activityId
                 val record = studentEnrollments.getValue(key)
                 assertEquals(record.updatedAt, revision)

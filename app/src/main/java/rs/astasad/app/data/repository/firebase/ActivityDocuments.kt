@@ -69,6 +69,21 @@ internal fun decodeActivity(id: String, data: Map<String, Any?>): PromoActivity 
     )
 }
 
+internal fun validatedActivitySchedule(activityId: String, slots: List<ActivityTimeSlot>): List<ActivityTimeSlot> {
+    if (slots.size !in 1..MAX_ACTIVITY_TIME_SLOTS || slots.map { it.id }.toSet().size != slots.size ||
+        slots.any {
+            !validCatalogId(it.id) || it.startsAt >= it.endsAt ||
+                it.startsAt.nano % 1_000 != 0 || it.endsAt.nano % 1_000 != 0
+        }
+    ) throw ActivityFailure(Reason.INVALID_SCHEDULE, activityId)
+
+    val ordered = slots.sortedBy { it.startsAt }
+    if (ordered.zipWithNext().any { (prior, next) -> prior.endsAt > next.startsAt }) {
+        throw ActivityFailure(Reason.OVERLAPPING_SLOTS, activityId)
+    }
+    return ordered
+}
+
 internal fun ActivityDetails.activityFields(): Map<String, Any> {
     val start = startsAt.truncatedTo(ChronoUnit.MICROS)
     val end = endsAt.truncatedTo(ChronoUnit.MICROS)

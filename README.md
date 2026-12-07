@@ -109,7 +109,7 @@ npm exec --yes --package=firebase-tools -- firebase emulators:start --only auth,
 
    This development permission is only declared in debug. See [Android's local-network permission guide](https://developer.android.com/privacy-and-security/local-network-permission).
 
-Without `google-services.json`, the app builds and launches with a Firebase configuration message and keeps Activities, Forum, and Profile closed. With the file present, debug targets local emulators by default. The existing `-PastaFirebaseDevCloud=true` debug option explicitly targets the shared dev cloud. Leave it unset for local authentication tests.
+Without `google-services.json`, the app builds and launches with a Firebase configuration message and keeps Activities, Forum, and Profile closed. With the file present, debug uses the local Auth, Firestore, and Functions emulators. Release keeps Firebase initialization and local callable access disabled during the cleanup baseline. The intended deployment uses the Android Firebase SDK with Authentication and Firestore on Spark. [Spark architecture and migration scope](docs/SPARK_ARCHITECTURE.md).
 
 #### Test login and logout locally
 

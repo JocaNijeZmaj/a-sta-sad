@@ -364,6 +364,8 @@ class ActivityDetailViewModelTest {
         runCurrent()
         assertEquals(listOf("Izmenjen raspored" to original.updatedAt), attempts)
         assertTrue(model.content().enrollment?.busy == true)
+        assertTrue(model.content().enrollment?.submitting == true)
+        assertEquals(EnrollmentStatus.CANCELLED, model.content().enrollment?.pendingStatus)
         pending.complete(Unit)
         runCurrent()
         val content = model.content()
@@ -372,6 +374,7 @@ class ActivityDetailViewModelTest {
         assertEquals("Izmenjen raspored", content.enrollment?.record?.cancellationReason)
         assertEquals(original.createdAt, content.enrollment?.record?.createdAt)
         assertFalse(content.enrollment?.canCancel == true)
+        assertFalse(content.enrollment?.submitting == true)
         model.changeEnrollment(OwnEnrollmentAction.CANCEL, "Duplikat")
         assertEquals(1, attempts.size)
     }
@@ -391,12 +394,18 @@ class ActivityDetailViewModelTest {
         val finished = start(viewer(UserRole.HIGHSCHOOL_STUDENT))
         runCurrent()
         assertTrue(finished.content().enrollment?.canComplete == true)
+        val pending = CompletableDeferred<Unit>()
         completeMutation = { note, revision ->
+            pending.await()
             assertNull(note)
             assertEquals(original.updatedAt, revision)
             own = { original.copy(status = EnrollmentStatus.COMPLETED, updatedAt = now.plusSeconds(4)) }
         }
         finished.changeEnrollment(OwnEnrollmentAction.COMPLETE, "")
+        runCurrent()
+        assertTrue(finished.content().enrollment?.submitting == true)
+        assertEquals(EnrollmentStatus.COMPLETED, finished.content().enrollment?.pendingStatus)
+        pending.complete(Unit)
         runCurrent()
         assertEquals(8, finished.content().unreservedSeats)
         assertEquals(R.string.activity_enrollment_completed, finished.content().enrollment?.messageId)

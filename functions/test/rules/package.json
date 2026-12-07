@@ -6,7 +6,16 @@
   "scripts": {
     "test": "node --test firestore.test.js",
     "test:activities": "node --test activities.test.js",
-    "test:questions": "node --test questions.test.js"
+    "test:activity-schedule": "node --test activitySchedule.test.js",
+    "test:questions": "node --test questions.test.js",
+    "test:answer-writes": "node --test answerWrites.test.js",
+    "test:enrollments": "node --test enrollments.test.js",
+    "test:enrollment-writes": "node --test enrollmentWrites.test.js",
+    "test:enrollment-cancellation": "node --test enrollmentCancellation.test.js",
+    "test:enrollment-completion": "node --test enrollmentCompletion.test.js",
+    "test:enrollment-roster": "node --test enrollmentRoster.test.js",
+    "test:roster-removal": "node --test rosterRemoval.test.js",
+    "test:roster-invitations": "node --test rosterInvitations.test.js"
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "5.0.0",

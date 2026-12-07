@@ -6,8 +6,6 @@ import com.google.firebase.FirebaseApp
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -26,7 +24,7 @@ class FirebaseQuestionEmulatorTest {
         assumeTrue(arguments.getString("forumEmulator") == "true")
         val password = checkNotNull(arguments.getString("forumSeedPassword")) { "Supply the local FB-05 seed password" }
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        assertFalse(BuildConfig.FIREBASE_DEV_CLOUD)
+        assertTrue(BuildConfig.FIREBASE_FUNCTIONS_EMULATOR_ORIGIN.isNotEmpty())
         assertTrue(context.applicationContext is FirebaseDevApplication)
         assertEquals("a-sta-sad-dev", FirebaseApp.getInstance().options.projectId)
 
@@ -39,7 +37,12 @@ class FirebaseQuestionEmulatorTest {
                     val repository = FirebaseQuestionRepository(context, uid)
                     val seeded = checkNotNull(repository.getQuestion("fb05-question-01"))
                     assertEquals(2, seeded.publishedAnswerCount)
-                    assertNull(repository.getQuestion("missing-forum-integration-question"))
+                    try {
+                        repository.getQuestion("missing-forum-integration-question")
+                        throw AssertionError("Missing question IDs must be restricted")
+                    } catch (failure: QuestionFailure) {
+                        assertEquals(QuestionFailure.Reason.PERMISSION_DENIED, failure.reason)
+                    }
                     val filtered = repository.listQuestions(tag = "  RADIONICE ", schoolId = "fb05-school-01")
                     assertTrue(filtered.any { it.id == seeded.id })
                     assertTrue(filtered.all { it.status == ForumContentStatus.PUBLISHED && it.schoolId == "fb05-school-01" })

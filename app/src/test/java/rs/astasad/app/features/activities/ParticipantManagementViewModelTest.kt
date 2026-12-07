@@ -56,11 +56,13 @@ class ParticipantManagementViewModelTest {
     private var listError: Reason? = null
     private val listCursors = mutableListOf<EnrollmentCursor?>()
     private val revisions = mutableListOf<Instant>()
-    private var lookupEmail: String? = null
+    private var lookupCode: String? = null
     private var capacityWrite: Pair<ActivityDetails, Instant?>? = null
     private var addCount = 0
     private var checks = 0
     private var added: suspend () -> Enrollment = { row.enrollment }
+    private var receiptConfirmed = false
+    private var respondToRemoval: suspend () -> Unit = {}
     private val activities = object : ActivityRepository by FakeActivityRepository() {
         override suspend fun getActivity(activityId: String) = activity
         override suspend fun updateActivity(activityId: String, details: ActivityDetails, expectedUpdatedAt: Instant?) {
@@ -75,14 +77,19 @@ class ParticipantManagementViewModelTest {
             return roster
         }
 
-        override suspend fun lookupParticipant(activityId: String, email: String): ParticipantIdentity {
-            lookupEmail = email
+        override suspend fun inspectRosterInvitation(activityId: String, code: String): ParticipantIdentity {
+            lookupCode = code
             return identity
         }
 
-        override suspend fun addParticipant(activityId: String, studentId: String): Enrollment {
+        override suspend fun redeemRosterInvitation(activityId: String, code: String) {
             addCount++
-            return added()
+            added()
+        }
+
+        override suspend fun wasRosterInvitationRedeemed(activityId: String, code: String): Boolean {
+            checks++
+            return receiptConfirmed
         }
 
         override suspend fun getParticipant(activityId: String, studentId: String): RosterParticipant? {
@@ -94,6 +101,7 @@ class ParticipantManagementViewModelTest {
             revisions += revision
             roster = RosterPage(listOf(row.copy(enrollment = row.enrollment.copy(status = EnrollmentStatus.CANCELLED))))
             activity = activity.copy(reservedSeatCount = 0)
+            respondToRemoval()
         }
     }
 
@@ -128,14 +136,14 @@ class ParticipantManagementViewModelTest {
     fun lookupAndOneAddRefreshRosterAndSeatsAfterSuccess() = runTest {
         val model = model()
         runCurrent()
-        model.changeEmail("partial")
+        model.changeCode("partial")
         model.lookup()
-        assertEquals(R.string.roster_invalid_email, model.state.value.errorId)
-        assertNull(lookupEmail)
-        model.changeEmail(" student@example.invalid ")
+        assertEquals(R.string.roster_invalid_code, model.state.value.errorId)
+        assertNull(lookupCode)
+        model.changeCode(" 0123456789abcdef0123456789abcdef ")
         model.lookup()
         runCurrent()
-        assertEquals("student@example.invalid", lookupEmail)
+        assertEquals("0123456789abcdef0123456789abcdef", lookupCode)
         assertEquals(identity, model.state.value.candidate)
         val pending = CompletableDeferred<Enrollment>()
         added = { pending.await() }
@@ -173,6 +181,24 @@ class ParticipantManagementViewModelTest {
     }
 
     @Test
+    fun lostRemovalResponseRereadsTheRosterAndDoesNotRepeatTheWrite() = runTest {
+        roster = RosterPage(listOf(row))
+        activity = activity.copy(reservedSeatCount = 1)
+        respondToRemoval = { throw EnrollmentFailure(Reason.OUTCOME_UNKNOWN) }
+        val model = model()
+        runCurrent()
+        model.remove(row)
+        runCurrent()
+
+        assertEquals(listOf(row.enrollment.updatedAt), revisions)
+        assertEquals(1, checks)
+        assertEquals(EnrollmentStatus.CANCELLED, model.state.value.rows.single().enrollment.status)
+        assertEquals(0, model.state.value.activity?.reservedSeatCount)
+        assertEquals(R.string.roster_removed, model.state.value.noticeId)
+        assertFalse(model.state.value.blocked)
+    }
+
+    @Test
     fun capacityCannotDropBelowReservationsAndValidEditPreservesAllOtherFields() = runTest {
         activity = activity.copy(reservedSeatCount = 2)
         val model = model()
@@ -193,10 +219,33 @@ class ParticipantManagementViewModelTest {
     }
 
     @Test
+    fun lostInvitationResponseUsesReceiptWithoutRepeatingTheMutation() = runTest {
+        val model = model()
+        runCurrent()
+        model.changeCode("0123456789abcdef0123456789abcdef")
+        model.lookup()
+        runCurrent()
+        added = {
+            receiptConfirmed = true
+            roster = RosterPage(listOf(row))
+            activity = activity.copy(reservedSeatCount = 1)
+            throw EnrollmentFailure(Reason.OUTCOME_UNKNOWN)
+        }
+        model.add()
+        model.add()
+        runCurrent()
+        assertEquals(1, addCount)
+        assertEquals(1, checks)
+        assertEquals(R.string.roster_added, model.state.value.noticeId)
+        assertEquals(1, model.state.value.activity?.reservedSeatCount)
+        assertEquals(listOf(row), model.state.value.rows)
+    }
+
+    @Test
     fun uncertainWriteChecksServerAndPermissionsFailureClearsPreviousRoster() = runTest {
         val model = model()
         runCurrent()
-        model.changeEmail("student@example.invalid")
+        model.changeCode("0123456789abcdef0123456789abcdef")
         model.lookup()
         runCurrent()
         added = { throw EnrollmentFailure(Reason.OUTCOME_UNKNOWN) }

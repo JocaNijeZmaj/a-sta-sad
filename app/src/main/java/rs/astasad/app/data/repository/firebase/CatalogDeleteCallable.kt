@@ -2,12 +2,11 @@ package rs.astasad.app.data.repository.firebase
 
 import com.google.firebase.FirebaseApp
 import org.json.JSONObject
-import rs.astasad.app.BuildConfig
 import rs.astasad.app.data.repository.CatalogFailure
 import rs.astasad.app.data.repository.CatalogFailure.Reason
 
 internal suspend fun deleteCatalogEntry(collection: String, id: String, getApp: () -> FirebaseApp) {
-    if (BuildConfig.CATALOG_DELETE_ORIGIN.isEmpty()) throw CatalogFailure(Reason.DELETE_UNAVAILABLE, id)
+    if (!hasConfiguredLocalFunctions()) throw CatalogFailure(Reason.DELETE_UNAVAILABLE, id)
     try {
         val data = JSONObject().put("collection", collection).put("id", id)
         val result = callLocalFunction(getApp(), "deleteCatalogEntry", data)

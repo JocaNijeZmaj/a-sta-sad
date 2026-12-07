@@ -17,7 +17,6 @@ import com.google.firebase.FirebaseApp
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -39,7 +38,7 @@ class ActivityFeedEmulatorTest {
         assumeTrue(arguments.getString("act01FeedEmulator") == "true")
         val password = checkNotNull(arguments.getString("act01SeedPassword")) { "Supply the local FB-05 seed password" }
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        assertFalse(BuildConfig.FIREBASE_DEV_CLOUD)
+        assertTrue(BuildConfig.FIREBASE_FUNCTIONS_EMULATOR_ORIGIN.isNotEmpty())
         assertTrue(context.applicationContext is FirebaseDevApplication)
         assertEquals("a-sta-sad-dev", FirebaseApp.getInstance().options.projectId)
         val auth = FirebaseAuthRepository(context)

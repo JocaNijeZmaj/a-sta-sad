@@ -49,7 +49,7 @@ function validAudit(data) {
   return data.createdAt instanceof Timestamp && data.updatedAt instanceof Timestamp && data.createdAt <= data.updatedAt;
 }
 
-async function requireActiveProfile(db, transaction, profile, roles, detail) {
+export async function requireActiveProfile(db, transaction, profile, roles, detail) {
   function deny() {
     throw new HttpsError('permission-denied', 'The current profile is not eligible.', detail);
   }
@@ -194,10 +194,12 @@ export function enrollmentOperations(db, { now = Timestamp.now } = {}) {
       const [activityDoc, enrollmentDoc] = await transaction.getAll(activityRef, enrollmentRef);
       const activity = activityDoc.data();
       const current = enrollmentDoc.data();
+      let participantProfile = profile.data();
       if (managed) {
         requireScope(profile.data(), activity);
         if (action === 'enroll') {
-          await requireParticipant(db, transaction, (await transaction.get(users.doc(studentId))).data(), 'INELIGIBLE_PARTICIPANT');
+          participantProfile = (await transaction.get(users.doc(studentId))).data();
+          await requireParticipant(db, transaction, participantProfile, 'INELIGIBLE_PARTICIPANT');
         }
       } else requireActivity(activity);
       requireEnrollment(current, request.activityId, studentId, activity.reservedSeatCount);
@@ -209,10 +211,14 @@ export function enrollmentOperations(db, { now = Timestamp.now } = {}) {
 
       const updatedAt = FieldValue.serverTimestamp();
       if (!current) {
-        transaction.create(enrollmentRef, { activityId: request.activityId, studentId, status, createdAt: updatedAt, updatedAt });
+        transaction.create(enrollmentRef, {
+          activityId: request.activityId, studentId, status, createdAt: updatedAt, updatedAt,
+          participantDisplayName: participantProfile.displayName,
+        });
       } else {
         const patch = action === 'enroll'
-          ? { cancellationReason: FieldValue.delete(), completionNote: FieldValue.delete() }
+          ? { cancellationReason: FieldValue.delete(), completionNote: FieldValue.delete(),
+              cancelledFromUpdatedAt: FieldValue.delete(), participantDisplayName: participantProfile.displayName }
           : note;
         transaction.update(enrollmentRef, { ...patch, status, updatedAt });
       }

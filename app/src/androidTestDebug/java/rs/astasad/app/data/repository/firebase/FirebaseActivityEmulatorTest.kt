@@ -7,7 +7,6 @@ import java.time.Instant
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -16,6 +15,7 @@ import org.junit.runner.RunWith
 import rs.astasad.app.BuildConfig
 import rs.astasad.app.FirebaseDevApplication
 import rs.astasad.app.data.model.ActivityStatus
+import rs.astasad.app.data.model.ActivityTimeSlot
 import rs.astasad.app.data.model.ActivityType
 import rs.astasad.app.data.repository.ActivityDetails
 import rs.astasad.app.data.repository.ActivityFailure
@@ -29,7 +29,7 @@ class FirebaseActivityEmulatorTest {
         assumeTrue(arguments.getString("fb12ActivityEmulator") == "true")
         val password = checkNotNull(arguments.getString("fb12SeedPassword")) { "Supply the local FB-05 seed password" }
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        assertFalse(BuildConfig.FIREBASE_DEV_CLOUD)
+        assertTrue(BuildConfig.FIREBASE_FUNCTIONS_EMULATOR_ORIGIN.isNotEmpty())
         assertTrue(context.applicationContext is FirebaseDevApplication)
         assertEquals("a-sta-sad-dev", FirebaseApp.getInstance().options.projectId)
 
@@ -101,6 +101,66 @@ class FirebaseActivityEmulatorTest {
             }
         } finally {
             auth.signOut()
+        }
+    }
+
+    @Test
+    fun schedulesUseDirectFirestoreForAllRolesAndKeepTheExactRevision() = runBlocking {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("fb12ActivityEmulator") == "true")
+        val password = checkNotNull(arguments.getString("fb12SeedPassword"))
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val auth = FirebaseAuthRepository(context)
+        val repository = FirebaseActivityRepository(context)
+        val start = Instant.parse("2026-12-14T09:00:00Z")
+        val details = ActivityDetails(
+            "SPARK-09", "Disposable emulator schedule", ActivityType.WORKSHOP,
+            start, start.plusSeconds(3600), "Emulator classroom", 12, 0
+        )
+        var cleanupId: String? = null
+        try {
+            withTimeout(90_000) {
+                auth.signIn("fb05-admin-01@example.invalid", password)
+                val created = repository.createActivity(details, "fb05-school-01")
+                cleanupId = created.id
+                val terms = (0 until 24).map { index ->
+                    val begins = start.plusSeconds(index * 3600L)
+                    ActivityTimeSlot(if (index == 0) "legacy" else "slot-$index", begins, begins.plusSeconds(3600))
+                }
+                repository.updateActivitySchedule(created.id, terms.reversed(), created.updatedAt)
+                val scheduled = checkNotNull(repository.getActivity(created.id))
+                assertEquals(terms, scheduled.timeSlots)
+                assertEquals(terms.last().endsAt, scheduled.endsAt)
+                expectFailure(ActivityFailure.Reason.STALE_ACTIVITY) {
+                    repository.updateActivitySchedule(created.id, terms.take(1), created.updatedAt)
+                }
+                auth.signIn("fb05-professor-02@example.invalid", password)
+                expectDenial { repository.updateActivitySchedule(created.id, terms.take(1), scheduled.updatedAt) }
+                auth.signIn("fb05-professor-01@example.invalid", password)
+                val edited = terms[0].copy(endsAt = start.plusSeconds(1800))
+                repository.updateActivitySchedule(created.id, listOf(edited), scheduled.updatedAt)
+                val refreshed = checkNotNull(repository.getActivity(created.id))
+                assertEquals(listOf(edited), refreshed.timeSlots)
+                assertEquals(created.reservedSeatCount, refreshed.reservedSeatCount)
+                repository.cancelActivity(created.id, refreshed.updatedAt)
+                val cancelled = checkNotNull(repository.getActivity(created.id))
+                repository.updateActivitySchedule(created.id, listOf(edited, terms[1]), cancelled.updatedAt)
+                val final = checkNotNull(repository.getActivity(created.id))
+                assertEquals(ActivityStatus.CANCELLED, final.status)
+                for (role in listOf("student", "highschool")) {
+                    auth.signIn("fb05-$role-01@example.invalid", password)
+                    expectDenial { repository.updateActivitySchedule(created.id, terms.take(1), final.updatedAt) }
+                }
+            }
+        } finally {
+            try {
+                if (cleanupId != null) {
+                    auth.signIn("fb05-admin-01@example.invalid", password)
+                    repository.removeActivity(checkNotNull(cleanupId))
+                }
+            } finally {
+                auth.signOut()
+            }
         }
     }
 

@@ -21,7 +21,9 @@ const question = (extra = {}) => ({
 test('question-only forum rules in an isolated project', async (suite) => {
   assert.equal(process.env.GCLOUD_PROJECT, projectId);
   assert.equal(process.env.FIRESTORE_EMULATOR_HOST, '127.0.0.1:8080');
-  const rules = await readFile(new URL('../../../firestore.rules', import.meta.url), 'utf8');
+  const source = process.env.SPARK_CLOUD_ENROLLMENT_RULES === '1'
+    ? '../../../firebase/spark-enrollment/firestore.rules' : '../../../firestore.rules';
+  const rules = await readFile(new URL(source, import.meta.url), 'utf8');
   const env = await initializeTestEnvironment({ projectId, firestore: { host: '127.0.0.1', port: 8080, rules } });
   suite.after(() => env.cleanup());
   const client = (uid, claims) => env.authenticatedContext(uid, claims).firestore();
@@ -59,6 +61,11 @@ test('question-only forum rules in an isolated project', async (suite) => {
       ['hidden', { schoolId, status: 'HIDDEN' }],
     ]) batch.set(ref(db, id), question(fields));
     batch.set(doc(db, 'answers', 'answer'), { questionId: 'c', authorId: 'student' });
+    for (const [id, questionId, status, upvoteCount] of [
+      ['visible-a', 'c', 'PUBLISHED', 0], ['visible-b', 'c', 'PUBLISHED', 1], ['visible-c', 'c', 'PUBLISHED', 0],
+      ['unpublished-answer', 'c', 'HIDDEN', 12], ['unpublished-parent', 'hidden', 'PUBLISHED', 0],
+      ['missing-parent', 'absent-question', 'PUBLISHED', 0],
+    ]) batch.set(doc(db, 'answers', id), { questionId, status, upvoteCount, authorId: 'student', body: 'Odgovor', ...audit });
     await batch.commit();
   });
 
@@ -78,12 +85,14 @@ test('question-only forum rules in an isolated project', async (suite) => {
     }
   });
 
-  await suite.test('exact published lookup, pagination tie-breaker, and school/tag query shapes', async () => {
-    const lookup = (id) => getDocsFromServer(query(collection(student, 'questions'),
-      where(documentId(), '==', id), published, limit(1)));
-    assert.deepEqual(ids(await assertSucceeds(lookup('c'))), ['c']);
-    assert.ok((await assertSucceeds(lookup('hidden'))).empty);
-    assert.ok((await assertSucceeds(lookup('missing'))).empty);
+  await suite.test('published document lookup keeps hidden and missing IDs restricted', async () => {
+    const lookup = (id) => getDocFromServer(ref(student, id));
+    assert.equal((await assertSucceeds(lookup('c'))).id, 'c');
+    await assertFails(lookup('hidden'));
+    await assertFails(lookup('missing'));
+  });
+
+  await suite.test('published pagination tie-breaker and school/tag query shapes', async () => {
     assert.deepEqual(ids(await assertSucceeds(list(student, published, where('schoolId', '==', schoolId)))), ['c', 'a']);
     assert.deepEqual(ids(await assertSucceeds(list(student, published, where('tags', 'array-contains', 'upis')))), ['b']);
     assert.deepEqual(ids(await assertSucceeds(list(student, published,
@@ -124,5 +133,47 @@ test('question-only forum rules in an isolated project', async (suite) => {
     ]) await assertFails(create(highschool, 'bad', fields));
     const { body, ...incomplete } = question({ createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
     await assertFails(setDoc(ref(highschool, 'incomplete'), incomplete));
+  });
+
+  await suite.test('published answer reads require a published parent and a scoped query', async () => {
+    const thread = (db, id = 'c', sort = 'createdAt') => query(collection(db, 'answers'), published,
+      where('questionId', '==', id), orderBy(sort, 'desc'),
+      ...(sort === 'createdAt' ? [] : [orderBy('createdAt', 'desc')]), orderBy(documentId(), 'desc'), limit(2));
+    const row = (db, id) => doc(db, 'answers', id);
+    for (const db of [admin, professor, student, highschool]) {
+      await assertSucceeds(getDocFromServer(row(db, 'visible-a')));
+      assert.deepEqual(ids(await assertSucceeds(getDocsFromServer(thread(db)))), ['visible-c', 'visible-b']);
+      assert.deepEqual(ids(await assertSucceeds(getDocsFromServer(thread(db, 'c', 'upvoteCount')))), ['visible-b', 'visible-c']);
+      assert.deepEqual(ids(await assertSucceeds(getDocsFromServer(query(collection(db, 'answers'), published,
+        where('questionId', '==', 'c'), where(documentId(), '==', 'visible-a'), limit(1))))), ['visible-a']);
+      await assertFails(getDocsFromServer(query(collection(db, 'answers'), published, limit(2))));
+      await assertFails(getDocsFromServer(query(collection(db, 'answers'), where('questionId', '==', 'c'), limit(2))));
+      await assertFails(getDocsFromServer(thread(db, 'hidden')));
+      await assertFails(getDocsFromServer(thread(db, 'absent-question')));
+      for (const id of ['unpublished-answer', 'unpublished-parent', 'missing-parent']) {
+        await assertFails(getDocFromServer(row(db, id)));
+      }
+    }
+    const next = query(collection(student, 'answers'), published, where('questionId', '==', 'c'),
+      orderBy('createdAt', 'desc'), orderBy(documentId(), 'desc'), startAfter(now, 'visible-b'), limit(2));
+    assert.deepEqual(ids(await assertSucceeds(getDocsFromServer(next))), ['visible-a']);
+    for (const db of [banned, absent, anonymous, malformed]) {
+      await assertFails(getDocsFromServer(thread(db)));
+      await assertFails(getDocFromServer(row(db, 'visible-a')));
+    }
+  });
+
+  await suite.test('uncoupled answer creation, forged edits, and counter-only changes stay denied', async () => {
+    for (const db of [admin, professor, student, highschool]) {
+      const answer = doc(db, 'answers', 'visible-a');
+      await assertFails(setDoc(doc(db, 'answers', 'forged'), {
+        questionId: 'c', authorId: 'student', body: 'Odgovor', status: 'PUBLISHED', upvoteCount: 0,
+        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      }));
+      await assertFails(updateDoc(answer, { body: 'Izmena', updatedAt: serverTimestamp() }));
+      await assertFails(updateDoc(answer, { authorId: 'professor', upvoteCount: 10, status: 'HIDDEN' }));
+      await assertFails(deleteDoc(answer));
+      await assertFails(updateDoc(ref(db, 'c'), { publishedAnswerCount: 99, updatedAt: serverTimestamp() }));
+    }
   });
 });

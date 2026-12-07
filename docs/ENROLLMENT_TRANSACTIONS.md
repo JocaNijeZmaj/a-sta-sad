@@ -1,6 +1,6 @@
 # Enrollment transactions and history
 
-The local Functions emulator exposes authenticated Firebase callables for enrollment mutations and caller-only reads. Firebase Auth supplies the participant UID. Every attempt reads the current Firestore profile, activity, and canonical enrollment inside one transaction. The backend ignores claims for role assignment. The existing client Security Rules deny enrollment reads and writes and deny direct client changes to activity counters.
+The local Functions emulator exposes authenticated Firebase callables for enrollment mutations and caller-only reads. Firebase Auth supplies the participant UID. Every attempt reads the current Firestore profile, activity, and canonical enrollment inside one transaction. The backend ignores claims for role assignment. Android uses owner-scoped Firestore reads and direct transactions for student signup, self-cancellation, and self-completion. The original self-service callables remain available for local regression tests. Android reads the roster and removes participants through Firestore. Exact-email lookup and participant addition continue through the local Functions emulator. Rules deny standalone counter writes. Direct completion changes the enrollment and retains its reserved seat. [Direct Firestore contract](SPARK_MIGRATION.md)
 
 ## Callable contracts
 
@@ -8,8 +8,8 @@ Use the normal Firebase callable envelope `{"data":{...}}` and a Firebase Auth I
 
 | Callable | Data | Success |
 | --- | --- | --- |
-| `getOwnEnrollment` | `{activityId}` | Returns `{enrollment: null}` for a missing canonical record, or the caller's enrollment with both audit timestamps. |
-| `listOwnEnrollments` | `{}` or `{after: {id, updatedAt}}` | Returns `{enrollments: [...], hasMore}` with up to 25 caller-owned records, ordered by descending `updatedAt` and ID. Use the last returned record as the next cursor. |
+| `getOwnEnrollment` | `{activityId}` | Local regression read returns `{enrollment: null}` for a missing canonical record, or the caller's enrollment with both audit timestamps. |
+| `listOwnEnrollments` | `{}` or `{after: {id, updatedAt}}` | Local regression read returns `{enrollments: [...], hasMore}` with up to 25 caller-owned records, ordered by descending `updatedAt` and ID. Use the last returned record as the next cursor. |
 | `enrollInActivity` | `{activityId}` | Creates or reactivates the caller's enrollment as `ACTIVE` and reserves one seat. Already-active enrollment returns `ALREADY_ENROLLED`. |
 | `cancelEnrollment` | `{activityId, reason, revision}` | Changes the caller's `ACTIVE` enrollment to `CANCELLED`, stores the reason, and releases one seat. Already-cancelled enrollment is a no-op. |
 | `completeEnrollment` | `{activityId, revision, note?}` | Changes the caller's `ACTIVE` enrollment to `COMPLETED` at or after the end of the published activity. Stores a supplied note and retains the seat. Already-completed enrollment is a no-op. |
@@ -47,7 +47,7 @@ Use the same authenticated callable envelope. The backend checks an active admin
 | `addActivityParticipant` | `{activityId, studentId}` | Standard mutation result. Creates or reactivates one canonical enrollment and reserves one seat. |
 | `removeActivityParticipant` | `{activityId, studentId, revision}` | Standard mutation result. Cancels an active enrollment, stores an organizer cancellation note, and releases one seat. Cancelled requests are idempotent and completed records are terminal. |
 
-The roster includes cancelled and completed rows for participation history. Identity projection includes the participant’s name and enrollment UID. The callable responses exclude email, phone, and full user profiles. Roster management writes reuse the FB-13 status and counter transaction, including stale revision checks on removal. Capacity changes reuse the existing FB-12 activity edit transaction and its optimistic activity revision. It rereads the activity and permissions before updating capacity, so a concurrent enrollment can force an edit to reload or fail. Reservation counters remain backend-managed.
+The roster includes cancelled and completed rows for participation history. Android reads the participant UID and an optional display-name snapshot from the enrollment. The old roster read callables still return the live display-name projection for local regression tests. Neither representation includes profile email or phone. The local roster write callables retain the FB-13 status and counter transaction for regression. Android roster removal uses the same status and counter semantics through Firestore Rules. Capacity changes reuse the existing FB-12 activity edit transaction and its optimistic activity revision. It rereads the activity and permissions before updating capacity, so a concurrent enrollment can force an edit to reload or fail. Reservation counters remain backend-managed.
 
 The cancellation note identifies the organizer action. A durable per-action audit trail with the specific manager UID remains future work.
 
@@ -92,7 +92,7 @@ Start the Auth, Firestore, and Functions emulators with project `a-sta-sad-dev`,
      "-Pandroid.testInstrumentationRunnerArguments.fb14SeedPassword=$FB05_EMULATOR_PASSWORD"
    ```
 
-On a write timeout, Activity Details refreshes the activity and reads the caller's enrollment. An unresolved result offers **Proveri stanje prijave**, which performs reads. After another successful check confirms no active enrollment and available capacity, a user can explicitly submit again. The canonical backend transaction still arbitrates concurrent requests. Release and cloud-routed debug builds show that the enrollment service is unavailable. ACT-07 adds **Profil → Moje prijave** for both eligible student roles. **Učitaj još** advances the cursor, and **Osveži prijave** restarts from the first page. Activity names, schedules, and school names come through existing permitted reads. An unpublished or missing activity has a restricted details screen for its owner. The screen shows the enrollment and still permits cancellation of an active enrollment when the trusted backend can resolve its activity.
+On a write timeout, Activity Details refreshes the activity and reads the caller's enrollment. An unresolved result offers **Proveri stanje prijave**, which performs reads. After another successful check confirms no active enrollment and available capacity, a user can explicitly submit again. The Firestore signup transaction and Security Rules enforce capacity during concurrent requests. Release shows the Firebase configuration state in this baseline. The local debug setup above uses the emulators. [Spark migration scope](SPARK_ARCHITECTURE.md). ACT-07 adds **Profil → Moje prijave** for both eligible student roles. **Učitaj još** advances the cursor, and **Osveži prijave** restarts from the first page. Activity names, schedules, and school names come through existing permitted reads. An unpublished or missing activity has a restricted details screen for its owner. The screen shows the enrollment and still permits cancellation of an active enrollment when the trusted backend can resolve its activity.
 
 ### Verify cancellation and completion
 

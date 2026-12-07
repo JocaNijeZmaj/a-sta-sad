@@ -25,7 +25,18 @@ interface EnrollmentRepository {
     suspend fun lookupParticipant(activityId: String, email: String): ParticipantIdentity?
     suspend fun addParticipant(activityId: String, studentId: String): Enrollment
     suspend fun removeParticipant(activityId: String, studentId: String, revision: Instant)
+
+    suspend fun createRosterInvitation(activityId: String): RosterInvitation = invitationsUnavailable()
+    suspend fun inspectRosterInvitation(activityId: String, code: String): ParticipantIdentity = invitationsUnavailable()
+    suspend fun redeemRosterInvitation(activityId: String, code: String): Unit = invitationsUnavailable()
+    suspend fun wasRosterInvitationRedeemed(activityId: String, code: String): Boolean = invitationsUnavailable()
 }
+
+private fun invitationsUnavailable(): Nothing = throw EnrollmentFailure(EnrollmentFailure.Reason.UNAVAILABLE)
+
+internal fun validRosterCode(code: String): Boolean = code.length == 32 && code.all { it in '0'..'9' || it in 'a'..'f' }
+
+data class RosterInvitation(val code: String, val expiresAt: Instant)
 
 data class EnrollmentCursor(val id: String, val updatedAt: Instant)
 data class EnrollmentPage(val items: List<Enrollment>, val next: EnrollmentCursor? = null)

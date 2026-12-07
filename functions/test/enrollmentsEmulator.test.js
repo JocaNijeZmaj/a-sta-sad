@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { firstAdminUid } from '../scripts/emulator-fixtures.js';
@@ -354,6 +354,45 @@ test('FB-13 callable transactions with the isolated Firebase Emulator Suite', { 
     assert.deepEqual(wire(removed.get('endsAt')), legacy.endsAt);
     assert.equal(removed.get('reservedSeatCount'), 1);
     assert.deepEqual((await row(activityId, student).get()).data(), originalEnrollment);
+  });
+
+  await suite.test('FOR-04 callables serialize publication and enforce owner edits and removal', async () => {
+    const question = db.collection('questions').doc('fb05-question-01');
+    const before = (await question.get()).get('publishedAnswerCount');
+    const answerId = randomUUID();
+    const secondId = randomUUID();
+    const payload = { questionId: question.id, answerId, body: 'Odgovor sa emulatora.' };
+    for (const uid of [admin, highschool]) {
+      failure(await invoke('publishAnswer', uid, payload), 403, 'PERMISSION_DENIED');
+    }
+    failure(await call('publishAnswer', undefined, payload), 401, 'UNAUTHENTICATED');
+    failure(await invoke('publishAnswer', student, { ...payload, authorId: professor }), 400, 'INVALID_ARGUMENT');
+    failure(await invoke('publishAnswer', student, { ...payload, body: '   ' }), 400, 'INVALID_ARGUMENT');
+    const publications = await Promise.all([
+      invoke('publishAnswer', student, payload), invoke('publishAnswer', student, payload),
+      invoke('publishAnswer', professor, { ...payload, answerId: secondId }),
+    ]);
+    assert.ok(publications.every((result) => result.status === 200));
+    assert.equal((await question.get()).get('publishedAnswerCount'), before + 2);
+    const ref = db.collection('answers').doc(answerId);
+    const created = await ref.get();
+    assert.equal(created.get('authorId'), student);
+    assert.equal(created.get('upvoteCount'), 0);
+    assert.ok(created.get('createdAt').isEqual(created.get('updatedAt')));
+
+    const edit = { answerId, revision: revision(created), body: 'Izmenjen odgovor sa emulatora.' };
+    failure(await invoke('editOwnAnswer', professor, edit), 403, 'PERMISSION_DENIED');
+    assert.equal((await invoke('editOwnAnswer', student, edit)).status, 200);
+    const edited = await ref.get();
+    assert.equal(edited.get('body'), edit.body);
+    assert.ok(edited.get('createdAt').isEqual(created.get('createdAt')));
+    failure(await invoke('removeOwnAnswer', student, { answerId, revision: revision(created) }),
+      400, 'FAILED_PRECONDITION', 'ANSWER_CONFLICT');
+    const removal = { answerId, revision: revision(edited) };
+    assert.equal((await invoke('removeOwnAnswer', student, removal)).status, 200);
+    assert.equal((await invoke('removeOwnAnswer', student, removal)).status, 200);
+    assert.equal((await ref.get()).get('status'), 'HIDDEN');
+    assert.equal((await question.get()).get('publishedAnswerCount'), before + 1);
   });
 
   await suite.test('an existing FB-05 canonical record can be reactivated without losing creation history', async () => {

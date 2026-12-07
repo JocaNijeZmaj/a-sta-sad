@@ -29,6 +29,14 @@ import rs.astasad.app.data.repository.SchoolRepository
 import rs.astasad.app.data.repository.EnrollmentFailure
 import rs.astasad.app.data.repository.EnrollmentFailure.Reason
 import rs.astasad.app.data.repository.EnrollmentRepository
+import rs.astasad.app.data.repository.RosterInvitation
+
+internal data class ActivityInvitationUi(
+    val invitation: RosterInvitation? = null,
+    val generating: Boolean = false,
+    val expired: Boolean = false,
+    val errorId: Int? = null
+)
 
 internal sealed interface ActivityDetailState {
     data object Loading : ActivityDetailState
@@ -55,11 +63,13 @@ internal data class ActivityEnrollmentUi(
     val canCancel: Boolean = false,
     val canComplete: Boolean = false,
     val busy: Boolean = false,
-    val submitting: Boolean = false,
+    val pendingStatus: EnrollmentStatus? = null,
     val messageId: Int? = null,
     val errorId: Int? = null,
     val canCheck: Boolean = false
-)
+) {
+    val submitting get() = pendingStatus != null
+}
 
 internal enum class OwnEnrollmentAction(val target: EnrollmentStatus) {
     CANCEL(EnrollmentStatus.CANCELLED),
@@ -76,12 +86,39 @@ internal class ActivityDetailViewModel(
 ) : ViewModel() {
     private val _state = MutableStateFlow<ActivityDetailState>(ActivityDetailState.Loading)
     val state = _state.asStateFlow()
+    private val _invitation = MutableStateFlow(ActivityInvitationUi())
+    val invitation = _invitation.asStateFlow()
+    private var invitationExpiry: Job? = null
     private var request: Job? = null
     private var completionClock: Job? = null
 
     init { load() }
 
     fun refreshDetails() = load()
+
+    fun generateInvitation() {
+        if (!eligibleViewer() || _state.value.enrollmentPanel()?.canApply != true || _invitation.value.generating) return
+        invitationExpiry?.cancel()
+        _invitation.value = ActivityInvitationUi(generating = true)
+        viewModelScope.launch {
+            try {
+                val code = withTimeout(22_000) { enrollments.createRosterInvitation(activityId) }
+                _invitation.value = ActivityInvitationUi(invitation = code)
+                invitationExpiry = viewModelScope.launch {
+                    delay(Duration.between(clock.instant(), code.expiresAt).toMillis().coerceAtLeast(0))
+                    _invitation.value = ActivityInvitationUi(expired = true)
+                }
+            } catch (_: TimeoutCancellationException) {
+                _invitation.value = ActivityInvitationUi(errorId = R.string.activity_enrollment_network)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: EnrollmentFailure) {
+                _invitation.value = ActivityInvitationUi(errorId = failure.reason.messageId())
+            } catch (_: Exception) {
+                _invitation.value = ActivityInvitationUi(errorId = R.string.activity_enrollment_failure)
+            }
+        }
+    }
 
     fun retry() {
         if (_state.value is ActivityDetailState.Error || _state.value == ActivityDetailState.NotFound) load()
@@ -143,7 +180,7 @@ internal class ActivityDetailViewModel(
         target: EnrollmentStatus,
         mutation: suspend () -> Enrollment?
     ) {
-        show(previous, ActivityEnrollmentUi(record = record, busy = true, submitting = target == EnrollmentStatus.ACTIVE))
+        show(previous, ActivityEnrollmentUi(record = record, busy = true, pendingStatus = target))
         request = viewModelScope.launch {
             var failure: Reason? = null
             val confirmed = try {

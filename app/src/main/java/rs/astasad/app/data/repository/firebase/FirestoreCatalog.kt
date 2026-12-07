@@ -19,7 +19,7 @@ internal class FirestoreCatalog(context: Context) {
     private val applicationContext = context.applicationContext
 
     private fun app(): FirebaseApp =
-        FirebaseApp.initializeApp(applicationContext) ?: throw CatalogFailure(Reason.CONFIGURATION_UNAVAILABLE)
+        configuredFirebaseApp(applicationContext) ?: throw CatalogFailure(Reason.CONFIGURATION_UNAVAILABLE)
 
     val db: FirebaseFirestore get() = FirebaseFirestore.getInstance(app())
 

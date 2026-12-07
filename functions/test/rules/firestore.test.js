@@ -136,7 +136,7 @@ test('FB-09 client permissions on a fresh, isolated Firestore emulator', async (
       { email: 'new@example.invalid' }, { createdAt: serverTimestamp() }, { flags: {} },
       { phone: 2 }, { displayName: '' }, { updatedAt: existingTime },
     ]) {
-      await assertFails(updateDoc(own, update({ displayName: 'Attempted update', ...changes })));
+      await assertFails(updateDoc(own, { ...update({ displayName: 'Attempted update' }), ...changes }));
     }
     await assertFails(updateDoc(own, { displayName: 'Missing server timestamp' }));
     await assertFails(updateDoc(doc(admin, 'users/student'), update({ displayName: 'Cross-user edit' })));

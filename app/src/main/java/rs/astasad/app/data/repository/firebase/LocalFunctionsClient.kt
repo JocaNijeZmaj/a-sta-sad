@@ -25,8 +25,8 @@ internal class LocalCallableFailure(
 internal suspend fun callLocalFunction(
     app: FirebaseApp, function: String, data: JSONObject, expectedUid: String? = null
 ): JSONObject {
-    val origin = BuildConfig.CATALOG_DELETE_ORIGIN
-    if (origin.isEmpty()) throw LocalCallableFailure("NO_ORIGIN")
+    val origin = BuildConfig.FIREBASE_FUNCTIONS_EMULATOR_ORIGIN
+    if (!hasConfiguredLocalFunctions()) throw LocalCallableFailure("NO_ORIGIN")
     val project = app.options.projectId ?: throw LocalCallableFailure("NO_PROJECT")
     val user = FirebaseAuth.getInstance(app).currentUser ?: throw LocalCallableFailure("UNAUTHENTICATED")
     if (expectedUid != null && expectedUid != user.uid) throw LocalCallableFailure("UNAUTHENTICATED")
@@ -81,3 +81,6 @@ private fun parseCallableBody(text: String?): JSONObject? = try {
 } catch (_: JSONException) {
     null
 }
+
+internal fun hasConfiguredLocalFunctions(): Boolean =
+    BuildConfig.DEBUG && BuildConfig.FIREBASE_FUNCTIONS_EMULATOR_ORIGIN.isNotEmpty()

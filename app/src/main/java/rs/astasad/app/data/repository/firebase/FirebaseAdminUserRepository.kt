@@ -8,7 +8,6 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Source
 import kotlinx.coroutines.tasks.await
 import org.json.JSONObject
-import rs.astasad.app.BuildConfig
 import rs.astasad.app.data.model.UserRole
 import rs.astasad.app.data.repository.AdminUserAction
 import rs.astasad.app.data.repository.AdminUserFailure
@@ -26,7 +25,7 @@ internal class FirebaseAdminUserRepository(context: Context) : AdminUserReposito
 
     private fun app(): FirebaseApp {
         if (!isAvailable) throw AdminUserFailure(Reason.CONFIGURATION)
-        return FirebaseApp.initializeApp(applicationContext) ?: throw AdminUserFailure(Reason.CONFIGURATION)
+        return configuredFirebaseApp(applicationContext) ?: throw AdminUserFailure(Reason.CONFIGURATION)
     }
 
     private val users get() = FirebaseFirestore.getInstance(app()).collection("users")
@@ -101,7 +100,7 @@ internal class FirebaseAdminUserRepository(context: Context) : AdminUserReposito
 
     companion object {
         private const val PAGE_SIZE = 25L
-        val isAvailable get() = BuildConfig.CATALOG_DELETE_ORIGIN.isNotEmpty()
+        val isAvailable get() = hasConfiguredLocalFunctions()
     }
 }
 

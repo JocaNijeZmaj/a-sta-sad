@@ -45,7 +45,7 @@ internal fun ParticipantManagementScreen(
     state: ParticipantManagementState,
     onRefresh: () -> Unit,
     onMore: () -> Unit,
-    onEmailChanged: (String) -> Unit,
+    onCodeChanged: (String) -> Unit,
     onLookup: () -> Unit,
     onAdd: () -> Unit,
     onRemove: (RosterParticipant) -> Unit,
@@ -75,7 +75,7 @@ internal fun ParticipantManagementScreen(
         if (state.activity != null) {
             item("capacity") { RosterCapacity(state, onCapacity) }
             if (state.canAdd) {
-                item("lookup") { RosterLookup(state, onEmailChanged, onLookup, onAdd) }
+                item("lookup") { RosterLookup(state, onCodeChanged, onLookup, onAdd) }
             } else {
                 item("add-unavailable") {
                     val activity = state.activity
@@ -163,19 +163,19 @@ private fun RosterCapacity(state: ParticipantManagementState, onCapacity: (Strin
 @Composable
 private fun RosterLookup(
     state: ParticipantManagementState,
-    onEmailChanged: (String) -> Unit,
+    onCodeChanged: (String) -> Unit,
     onLookup: () -> Unit,
     onAdd: () -> Unit
 ) {
     AstaCard(modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(AstaDimens.textSpacing)) {
             AstaTextField(
-                value = state.email, onValueChange = onEmailChanged,
-                label = stringResource(R.string.roster_email),
+                value = state.code, onValueChange = onCodeChanged,
+                label = stringResource(R.string.roster_code),
                 modifier = Modifier.fillMaxWidth(), enabled = state.canWrite,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email)
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii)
             )
-            AstaButton(stringResource(R.string.roster_lookup), onClick = onLookup, enabled = state.canWrite && state.email.isNotBlank())
+            AstaButton(stringResource(R.string.roster_lookup), onClick = onLookup, enabled = state.canWrite && state.code.isNotBlank())
             state.candidate?.let { candidate ->
                 Text(candidate.displayName, style = MaterialTheme.typography.titleMedium)
                 AstaButton(stringResource(R.string.roster_add), onClick = onAdd, enabled = state.canWrite)

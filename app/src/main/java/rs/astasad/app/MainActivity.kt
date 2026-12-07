@@ -13,6 +13,7 @@ import rs.astasad.app.data.repository.firebase.FirebaseActivityRepository
 import rs.astasad.app.data.repository.firebase.FirebaseAuthRepository
 import rs.astasad.app.data.repository.firebase.FirebaseAdminUserRepository
 import rs.astasad.app.data.repository.firebase.FirebaseQuestionRepository
+import rs.astasad.app.data.repository.firebase.FirebaseAnswerRepository
 import rs.astasad.app.data.repository.firebase.FirebaseSchoolRepository
 import rs.astasad.app.data.repository.firebase.FirebaseEnrollmentRepository
 import rs.astasad.app.data.repository.firebase.FirestoreSessionProfileRepository
@@ -26,6 +27,7 @@ import rs.astasad.app.features.activities.ParticipantManagementViewModel
 import rs.astasad.app.features.activities.ActivityEditViewModel
 import rs.astasad.app.features.activities.ActivityManagementViewModel
 import rs.astasad.app.features.forum.ForumViewModel
+import rs.astasad.app.features.forum.QuestionDetailViewModel
 import rs.astasad.app.navigation.AstaNavHost
 import rs.astasad.app.navigation.AdminUserTools
 import rs.astasad.app.ui.theme.AstaTheme
@@ -76,6 +78,12 @@ class MainActivity : ComponentActivity() {
                     manageActivities = { profile, status -> ActivityManagementViewModel(profile, status, activities, schools) },
                     createForum = { profile ->
                         ForumViewModel(profile, FirebaseQuestionRepository(applicationContext, profile.id), schools)
+                    },
+                    createQuestionDetail = { id, profile ->
+                        QuestionDetailViewModel(
+                            id, profile, FirebaseQuestionRepository(applicationContext, profile.id),
+                            FirebaseAnswerRepository(applicationContext, profile.id), schools
+                        )
                     },
                     adminUsers = adminUsers,
                     createRoster = { id, profile ->

@@ -20,7 +20,7 @@ internal class FirestoreSessionProfileRepository(context: Context) : SessionProf
     private val applicationContext = context.applicationContext
 
     override fun observeOwnProfile(): Flow<ProfileObservation> = callbackFlow {
-        val app = requireNotNull(FirebaseApp.initializeApp(applicationContext))
+        val app = requireNotNull(configuredFirebaseApp(applicationContext))
         val uid = requireNotNull(FirebaseAuth.getInstance(app).currentUser?.uid)
         val listener = FirebaseFirestore.getInstance(app)
             .collection("users")

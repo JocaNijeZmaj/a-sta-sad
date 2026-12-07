@@ -165,6 +165,12 @@ internal class ForumViewModel(
         }
     }
 
+    fun updateQuestion(question: Question) {
+        _state.update { current ->
+            current.copy(questions = current.questions.map { if (it.id == question.id) question else it })
+        }
+    }
+
     fun beginQuestion() {
         if (!canPublish || _form.value.saving) return
         _form.value = QuestionFormState()

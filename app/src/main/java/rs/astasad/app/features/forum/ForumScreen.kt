@@ -1,5 +1,6 @@
 package rs.astasad.app.features.forum
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -41,7 +42,7 @@ import rs.astasad.app.ui.theme.AstaDimens
 import rs.astasad.app.ui.theme.AstaTheme
 
 @Composable
-internal fun ForumScreen(model: ForumViewModel, onCreate: (() -> Unit)?) {
+internal fun ForumScreen(model: ForumViewModel, onCreate: (() -> Unit)?, onOpen: (String) -> Unit) {
     val state by model.state.collectAsStateWithLifecycle()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -78,7 +79,8 @@ internal fun ForumScreen(model: ForumViewModel, onCreate: (() -> Unit)?) {
         items(visible, key = Question::id) { question ->
             ForumQuestionCard(
                 question, state.schoolNames[question.schoolId],
-                model.viewer.displayName.takeIf { model.viewer.id == question.authorId }
+                model.viewer.displayName.takeIf { model.viewer.id == question.authorId },
+                onOpen = { onOpen(question.id) }
             )
         }
         item {
@@ -102,12 +104,19 @@ internal fun ForumScreen(model: ForumViewModel, onCreate: (() -> Unit)?) {
 }
 
 @Composable
-internal fun ForumQuestionCard(question: Question, schoolName: String?, authorName: String?) {
-    AstaCard(modifier = Modifier.fillMaxWidth()) {
+internal fun ForumQuestionCard(
+    question: Question, schoolName: String?, authorName: String?,
+    expanded: Boolean = false, onOpen: (() -> Unit)? = null
+) {
+    val width = Modifier.fillMaxWidth()
+    AstaCard(modifier = if (onOpen == null) width else width.clickable(onClick = onOpen)) {
         Column(verticalArrangement = Arrangement.spacedBy(AstaDimens.textSpacing)) {
             val typography = MaterialTheme.typography
             Text(question.title, style = typography.titleMedium)
-            Text(question.body, style = typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Text(
+                question.body, style = typography.bodyMedium, maxLines = if (expanded) Int.MAX_VALUE else 3,
+                overflow = TextOverflow.Ellipsis
+            )
             if (question.tags.isNotEmpty()) {
                 Text(question.tags.joinToString(" · "), style = typography.bodySmall)
             }
@@ -155,7 +164,7 @@ internal fun ForumSchoolPicker(
     }
 }
 
-private val questionDate = DateTimeFormatter.ofPattern("d. M. yyyy. 'u' HH:mm", Locale.forLanguageTag("sr-Latn-RS"))
+internal val questionDate = DateTimeFormatter.ofPattern("d. M. yyyy. 'u' HH:mm", Locale.forLanguageTag("sr-Latn-RS"))
     .withZone(ZoneId.of("Europe/Belgrade"))
 
 @Preview(showBackground = true, widthDp = 360)

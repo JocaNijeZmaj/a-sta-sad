@@ -10,8 +10,6 @@ googleServices {
     missingGoogleServicesStrategy = MissingGoogleServicesStrategy.IGNORE
 }
 
-val useFirebaseDevCloud = providers.gradleProperty("astaFirebaseDevCloud").orNull == "true"
-
 android {
     namespace = "rs.astasad.app"
     compileSdk {
@@ -26,15 +24,12 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        buildConfigField("String", "CATALOG_DELETE_ORIGIN", "\"\"")
+        buildConfigField("String", "FIREBASE_FUNCTIONS_EMULATOR_ORIGIN", "\"\"")
     }
 
     buildTypes {
         debug {
-            buildConfigField("boolean", "FIREBASE_DEV_CLOUD", useFirebaseDevCloud.toString())
-            if (!useFirebaseDevCloud) {
-                buildConfigField("String", "CATALOG_DELETE_ORIGIN", "\"http://10.0.2.2:5001\"")
-            }
+            buildConfigField("String", "FIREBASE_FUNCTIONS_EMULATOR_ORIGIN", "\"http://10.0.2.2:5001\"")
         }
         release {
             optimization {

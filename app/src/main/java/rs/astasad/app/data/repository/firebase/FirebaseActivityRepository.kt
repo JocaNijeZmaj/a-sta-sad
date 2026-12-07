@@ -1,19 +1,20 @@
 package rs.astasad.app.data.repository.firebase
 
 import java.time.Instant
-import org.json.JSONArray
-import org.json.JSONObject
 import android.content.Context
-import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.Source
+import com.google.firebase.firestore.Transaction
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 import rs.astasad.app.data.model.ActivityStatus
 import rs.astasad.app.data.model.ActivityTimeSlot
 import rs.astasad.app.data.model.UserProfile
@@ -33,7 +34,7 @@ import rs.astasad.app.data.repository.searchActivityPage
 class FirebaseActivityRepository(context: Context) : ActivityRepository {
     private val applicationContext = context.applicationContext
 
-    private val app get() = FirebaseApp.initializeApp(applicationContext)
+    private val app get() = configuredFirebaseApp(applicationContext)
         ?: throw ActivityFailure(Reason.CONFIGURATION_UNAVAILABLE)
     private val db get() = FirebaseFirestore.getInstance(app)
     private val activities get() = db.collection("activities")
@@ -98,33 +99,54 @@ class FirebaseActivityRepository(context: Context) : ActivityRepository {
     override suspend fun updateActivitySchedule(
         activityId: String, slots: List<ActivityTimeSlot>, expectedUpdatedAt: Instant
     ) {
-        requireActivityId(activityId)
-        fun Instant.asJson() = JSONObject().put("seconds", epochSecond).put("nanoseconds", nano)
-        val schedule = JSONArray()
-        slots.forEach { slot ->
-            schedule.put(JSONObject().put("id", slot.id)
-                .put("startsAt", slot.startsAt.asJson()).put("endsAt", slot.endsAt.asJson()))
-        }
-        val data = JSONObject().put("activityId", activityId)
-            .put("revision", expectedUpdatedAt.asJson()).put("slots", schedule)
+        val ordered = validatedActivitySchedule(activityId, slots)
+        val revision = expectedUpdatedAt.firestoreActivityTime()
         try {
-            val result = callLocalFunction(app, "updateActivitySchedule", data)
-            if (!result.optBoolean("saved")) throw ActivityFailure(Reason.UNAVAILABLE, activityId)
-        } catch (failure: LocalCallableFailure) {
-            val reason = when (failure.details) {
-                "STALE_ACTIVITY" -> Reason.STALE_ACTIVITY
-                "ACTIVITY_REMOVED" -> Reason.INVALID_STATUS_TRANSITION
-                "SLOT_OVERLAP" -> Reason.OVERLAPPING_SLOTS
-                else -> when (failure.status) {
-                    "NO_ORIGIN", "NO_PROJECT" -> Reason.CONFIGURATION_UNAVAILABLE
-                    "INVALID_ARGUMENT" -> Reason.INVALID_SCHEDULE
-                    else -> activityFailureReason(failure.status).let {
-                        if (it == Reason.UNEXPECTED) Reason.UNAVAILABLE else it
+            val confirmed = withTimeoutOrNull(20_000) {
+                update(activityId, expectedUpdatedAt, stage = { tx, document ->
+                    val checks = document.collection("scheduleChecks")
+                    tx.set(checks.document("first"), mapOf(
+                        "ids" to ordered.map { it.id }, "updatedAt" to FieldValue.serverTimestamp()
+                    ))
+                    for (part in listOf("middle", "last")) {
+                        tx.set(checks.document(part), mapOf("updatedAt" to FieldValue.serverTimestamp()))
                     }
+                }) { current ->
+                    if (current.status == ActivityStatus.REMOVED) {
+                        throw ActivityFailure(Reason.INVALID_STATUS_TRANSITION, activityId)
+                    }
+                    mapOf(
+                        "timeSlots" to ordered.map { slot ->
+                            mapOf("id" to slot.id, "startsAt" to slot.startsAt.firestoreActivityTime(),
+                                "endsAt" to slot.endsAt.firestoreActivityTime())
+                        },
+                        "startsAt" to ordered.first().startsAt.firestoreActivityTime(),
+                        "endsAt" to ordered.last().endsAt.firestoreActivityTime(),
+                        "schedulePreviousUpdatedAt" to revision
+                    )
                 }
+                true
             }
-            throw ActivityFailure(reason, activityId)
+            if (confirmed == null) throw ActivityFailure(Reason.UNAVAILABLE, activityId)
+        } catch (failure: ActivityFailure) {
+            if (failure.reason !in setOf(Reason.UNAVAILABLE, Reason.UNEXPECTED) ||
+                !scheduleWasCommitted(activityId, ordered, revision)
+            ) throw failure
         }
+    }
+
+    private suspend fun scheduleWasCommitted(
+        activityId: String, schedule: List<ActivityTimeSlot>, revision: Timestamp
+    ): Boolean = try {
+        withTimeoutOrNull(10_000) {
+            activityOperation(activityId) {
+                val snapshot = activities.document(activityId).get(Source.SERVER).await()
+                snapshot.exists() && !snapshot.metadata.hasPendingWrites() &&
+                    snapshot.get("schedulePreviousUpdatedAt") == revision && snapshot.toPromoActivity().timeSlots == schedule
+            }
+        } == true
+    } catch (_: ActivityFailure) {
+        false
     }
 
     override suspend fun cancelActivity(activityId: String, expectedUpdatedAt: Instant?) =
@@ -141,6 +163,7 @@ class FirebaseActivityRepository(context: Context) : ActivityRepository {
     private suspend fun update(
         activityId: String,
         expectedUpdatedAt: Instant?,
+        stage: (Transaction, DocumentReference) -> Unit = { _, _ -> },
         changes: (PromoActivity) -> Map<String, Any>
     ) {
         requireActivityId(activityId)
@@ -158,6 +181,7 @@ class FirebaseActivityRepository(context: Context) : ActivityRepository {
                 val patch = changes(current)
                 if (patch.any { (field, value) -> snapshot.get(field) != value }) {
                     transaction.update(document, patch + ("updatedAt" to FieldValue.serverTimestamp()))
+                    stage(transaction, document)
                 }
                 true
             }.await()

@@ -27,6 +27,7 @@ import rs.astasad.app.data.repository.EnrollmentFailure.Reason
 import rs.astasad.app.data.repository.EnrollmentRepository
 import rs.astasad.app.data.repository.ParticipantIdentity
 import rs.astasad.app.data.repository.RosterParticipant
+import rs.astasad.app.data.repository.validRosterCode
 
 internal data class ParticipantManagementState(
     val activity: PromoActivity? = null,
@@ -36,7 +37,7 @@ internal data class ParticipantManagementState(
     val busy: Boolean = false,
     val blocked: Boolean = false,
     val canAdd: Boolean = false,
-    val email: String = "",
+    val code: String = "",
     val candidate: ParticipantIdentity? = null,
     val errorId: Int? = null,
     val noticeId: Int? = null
@@ -60,27 +61,26 @@ internal class ParticipantManagementViewModel(
     fun refresh() = load(null)
     fun loadMore() { _state.value.next?.let(::load) }
 
-    fun changeEmail(email: String) {
-        _state.update { if (it.waiting) it else it.copy(email = email, candidate = null) }
+    fun changeCode(code: String) {
+        _state.update { if (it.waiting) it else it.copy(code = code, candidate = null) }
     }
 
     fun lookup() {
         val current = _state.value
         val activity = current.activity ?: return
         if (!current.canWrite || !activity.openForRosterAdd()) return
-        val email = current.email.trim()
-        if (email.length > 254 || !EMAIL.matches(email)) {
-            _state.update { it.copy(errorId = R.string.roster_invalid_email, candidate = null) }
+        val code = current.code.trim()
+        if (!validRosterCode(code)) {
+            _state.update { it.copy(errorId = R.string.roster_invalid_code, candidate = null) }
             return
         }
         _state.update { it.copy(busy = true, candidate = null, errorId = null, noticeId = null) }
         viewModelScope.launch {
             try {
-                val candidate = withTimeout(22_000) { enrollments.lookupParticipant(id, email) }
+                val candidate = withTimeout(22_000) { enrollments.inspectRosterInvitation(id, code) }
                 _state.update {
                     it.copy(
-                        candidate = candidate,
-                        errorId = R.string.roster_candidate_missing.takeIf { candidate == null }
+                        candidate = candidate
                     )
                 }
             } catch (_: TimeoutCancellationException) {
@@ -100,12 +100,13 @@ internal class ParticipantManagementViewModel(
 
     fun add() {
         val current = _state.value
-        val candidate = current.candidate ?: return
+        if (current.candidate == null) return
+        val code = current.code.trim()
         if (!current.canWrite || current.activity?.openForRosterAdd() != true) return
         mutate(
             success = R.string.roster_added,
-            reached = { confirmParticipant(candidate.studentId, EnrollmentStatus.ACTIVE) }
-        ) { enrollments.addParticipant(id, candidate.studentId) }
+            reached = { withTimeout(22_000) { enrollments.wasRosterInvitationRedeemed(id, code) } }
+        ) { enrollments.redeemRosterInvitation(id, code) }
     }
 
     fun remove(row: RosterParticipant) {
@@ -235,9 +236,7 @@ internal class ParticipantManagementViewModel(
         _state.value = ParticipantManagementState(errorId = R.string.roster_access, blocked = true)
     }
 
-    private companion object {
-        val EMAIL = Regex("""[^\s@]+@[^\s@]+\.[^\s@]+""")
-    }
+
 }
 
 private fun Exception.rosterError(mutating: Boolean = false): Int = when (this) {

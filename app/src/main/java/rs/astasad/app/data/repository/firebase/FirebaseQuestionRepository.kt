@@ -28,7 +28,7 @@ import rs.astasad.app.data.repository.validatedQuestion
 
 class FirebaseQuestionRepository(context: Context, private val expectedUid: String) : QuestionRepository {
     private val applicationContext = context.applicationContext
-    private val app get() = FirebaseApp.initializeApp(applicationContext)
+    private val app get() = configuredFirebaseApp(applicationContext)
         ?: throw QuestionFailure(Reason.CONFIGURATION_UNAVAILABLE)
     private val db get() = FirebaseFirestore.getInstance(app)
     private val questions get() = db.collection("questions")
@@ -64,8 +64,8 @@ class FirebaseQuestionRepository(context: Context, private val expectedUid: Stri
     override suspend fun getQuestion(questionId: String): Question? {
         requireQuestionId(questionId)
         return questionOperation(questionId) {
-            publishedQuestions().whereEqualTo(FieldPath.documentId(), questionId).limit(1)
-                .get(Source.SERVER).await().documents.firstOrNull()?.toQuestion()
+            val document = questions.document(questionId).get(Source.SERVER).await()
+            if (document.exists()) document.toQuestion() else null
         }
     }
 

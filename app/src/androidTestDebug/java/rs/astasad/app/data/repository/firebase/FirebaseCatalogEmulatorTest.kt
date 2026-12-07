@@ -7,7 +7,6 @@ import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -29,8 +28,8 @@ class FirebaseCatalogEmulatorTest {
         assumeTrue(arguments.getString("fb10CatalogEmulator") == "true")
         val password = checkNotNull(arguments.getString("fb10SeedPassword")) { "Supply the local FB-05 seed password" }
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        assertFalse(BuildConfig.FIREBASE_DEV_CLOUD)
-        assertEquals("http://10.0.2.2:5001", BuildConfig.CATALOG_DELETE_ORIGIN)
+        assertTrue(BuildConfig.FIREBASE_FUNCTIONS_EMULATOR_ORIGIN.isNotEmpty())
+        assertEquals("http://10.0.2.2:5001", BuildConfig.FIREBASE_FUNCTIONS_EMULATOR_ORIGIN)
         assertTrue(context.applicationContext is FirebaseDevApplication)
         assertEquals("a-sta-sad-dev", FirebaseApp.getInstance().options.projectId)
 

@@ -1,5 +1,8 @@
 package rs.astasad.app.features.activities
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.PersistableBundle
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import java.math.BigDecimal
@@ -29,6 +33,7 @@ import rs.astasad.app.R
 import rs.astasad.app.data.model.ActivityStatus
 import rs.astasad.app.data.model.ActivityType
 import rs.astasad.app.data.model.PromoActivity
+import rs.astasad.app.data.model.EnrollmentStatus
 import rs.astasad.app.data.model.ActivityTimeSlot
 import rs.astasad.app.data.model.scheduledTerms
 import rs.astasad.app.ui.components.AstaButton
@@ -50,7 +55,9 @@ internal fun ActivityDetailScreen(
     onChangeEnrollment: (OwnEnrollmentAction, String) -> Unit,
     onEditActivity: ((String) -> Unit)? = null,
     onManageRoster: ((String) -> Unit)? = null,
-    @StringRes notice: Int? = null
+    @StringRes notice: Int? = null,
+    invitation: ActivityInvitationUi = ActivityInvitationUi(),
+    onGenerateInvitation: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(AstaDimens.screenPadding),
@@ -75,7 +82,10 @@ internal fun ActivityDetailScreen(
                 AstaButton(stringResource(R.string.auth_retry), onClick = onRetry)
             }
             is ActivityDetailState.Content ->
-                ActivityDetailBody(state.details, onEditActivity, onManageRoster, onEnroll, onCheckEnrollment, onChangeEnrollment)
+                ActivityDetailBody(
+                    state.details, onEditActivity, onManageRoster, onEnroll, onCheckEnrollment, onChangeEnrollment,
+                    invitation, onGenerateInvitation
+                )
             is ActivityDetailState.RestrictedEnrollment -> {
                 Text(stringResource(R.string.enrollment_activity_unavailable), style = MaterialTheme.typography.titleMedium)
                 EnrollmentPanel(state.enrollment, onEnroll, onCheckEnrollment, onChangeEnrollment)
@@ -91,7 +101,9 @@ private fun ActivityDetailBody(
     onManageRoster: ((String) -> Unit)?,
     onEnroll: () -> Unit,
     onCheckEnrollment: () -> Unit,
-    onChangeEnrollment: (OwnEnrollmentAction, String) -> Unit
+    onChangeEnrollment: (OwnEnrollmentAction, String) -> Unit,
+    invitation: ActivityInvitationUi,
+    onGenerateInvitation: () -> Unit
 ) {
     val activity = details.activity
     val typography = MaterialTheme.typography
@@ -132,6 +144,7 @@ private fun ActivityDetailBody(
             ActivityDetailField(R.string.activity_detail_reserved, details.reservations?.toString() ?: unknown)
             ActivityDetailField(R.string.activity_detail_remaining, details.unreservedSeats?.toString() ?: unknown)
             details.enrollment?.let { EnrollmentPanel(it, onEnroll, onCheckEnrollment, onChangeEnrollment) }
+            if (details.enrollment?.canApply == true) InvitationPanel(invitation, onGenerateInvitation)
         }
     }
 
@@ -140,6 +153,29 @@ private fun ActivityDetailBody(
     }
     if (details.canEdit && onEditActivity != null) {
         AstaButton(stringResource(R.string.activity_detail_edit), onClick = { onEditActivity(activity.id) })
+    }
+}
+
+@Composable
+private fun InvitationPanel(state: ActivityInvitationUi, onGenerate: () -> Unit) {
+    if (state.generating) CircularProgressIndicator()
+    state.errorId?.let { AstaErrorMessage(stringResource(it)) }
+    if (state.expired) Text(stringResource(R.string.roster_code_expired))
+    val invitation = state.invitation
+    if (invitation == null) {
+        AstaButton(stringResource(R.string.roster_generate_code), onGenerate, enabled = !state.generating)
+    } else {
+        val context = LocalContext.current
+        val label = stringResource(R.string.roster_code)
+        Text(stringResource(R.string.roster_code_expiry_notice))
+        Text(invitation.code, style = MaterialTheme.typography.bodyMedium)
+        AstaButton(stringResource(R.string.roster_copy_code), onClick = {
+            val clip = ClipData.newPlainText(label, invitation.code)
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean("android.content.extra.IS_SENSITIVE", true)
+            }
+            context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
+        })
     }
 }
 
@@ -161,7 +197,7 @@ private fun EnrollmentPanel(
             CircularProgressIndicator()
             Text(stringResource(if (enrollment.submitting) R.string.activity_enrollment_submitting else R.string.activity_enrollment_checking))
         }
-        if (enrollment.canApply || enrollment.submitting) {
+        if (enrollment.canApply || enrollment.pendingStatus == EnrollmentStatus.ACTIVE) {
             AstaButton(stringResource(R.string.activity_enrollment_apply), onEnroll, enabled = enrollment.canApply)
         }
         if (enrollment.canCancel) {
