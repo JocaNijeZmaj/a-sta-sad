@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -26,7 +28,8 @@ internal fun LoginScreen(
     form: LoginFormState,
     onEmailChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
-    onSignIn: () -> Unit
+    onSignIn: () -> Unit,
+    onInvitation: (() -> Unit)? = null
 ) {
     Box(Modifier.imePadding()) {
         AstaPlaceholderContent(
@@ -60,6 +63,11 @@ internal fun LoginScreen(
                 onClick = onSignIn,
                 enabled = !form.isSubmitting
             )
+            if (onInvitation != null) {
+                TextButton(onClick = onInvitation, enabled = !form.isSubmitting) {
+                    Text(stringResource(R.string.invitation_have_code))
+                }
+            }
             if (form.isSubmitting) CircularProgressIndicator()
         }
     }

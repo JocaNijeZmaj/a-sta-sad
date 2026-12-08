@@ -12,3 +12,6 @@ data class Enrollment(
     val cancellationReason: String? = null,
     val completionNote: String? = null
 )
+
+internal fun UserProfile.canManageOwnEnrollments(): Boolean =
+    status == AccountStatus.ACTIVE && (role == UserRole.STUDENT || role == UserRole.HIGHSCHOOL_STUDENT)

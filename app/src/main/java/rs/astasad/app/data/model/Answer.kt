@@ -9,5 +9,6 @@ data class Answer(
     val body: String,
     val status: ForumContentStatus,
     val createdAt: Instant,
-    val updatedAt: Instant
+    val updatedAt: Instant,
+    val upvoteCount: Int = 0
 )

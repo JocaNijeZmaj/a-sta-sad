@@ -53,7 +53,7 @@ private class SdkFirebaseAuthClient(private val auth: FirebaseAuth) : FirebaseAu
 internal fun firebaseAuthClientProvider(context: Context): () -> FirebaseAuthClient? {
     val applicationContext = context.applicationContext
     return {
-        FirebaseApp.initializeApp(applicationContext)?.let { app ->
+        configuredFirebaseApp(applicationContext)?.let { app ->
             SdkFirebaseAuthClient(FirebaseAuth.getInstance(app))
         }
     }

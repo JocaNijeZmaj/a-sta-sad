@@ -99,7 +99,7 @@ npm exec --yes --package=firebase-tools -- firebase emulators:start --only auth,
 
    The Firestore emulator uses Java. If `java` is unavailable in your shell, set `JAVA_HOME` to your installed JDK and add its `bin` directory to `PATH` before running the command. See the [Emulator Suite setup guide](https://firebase.google.com/docs/emulator-suite/install_and_configure) for CLI and JDK prerequisites.
 
-4. Run the `app` debug configuration on an Android emulator. It connects through `10.0.2.2` to Auth on port `9099` and Firestore on port `8080`. On the host, the Emulator Suite UI is at `http://127.0.0.1:4000`. The local Firestore rules deny all client reads and writes until access rules are implemented.
+4. Run the `app` debug configuration on an Android emulator. It connects through `10.0.2.2` to Auth on port `9099` and Firestore on port `8080`. On the host, the Emulator Suite UI is at `http://127.0.0.1:4000`. The local Firestore rules cover user profiles, schools, and programs. See [the authorization matrix and test commands](docs/FIRESTORE_SCHEMA.md#fb-09-client-permissions).
 
    On Android 17 (API 37) or later, grant local-network access to the installed debug app before testing Firebase calls. With the Android emulator selected, run:
 
@@ -109,17 +109,42 @@ npm exec --yes --package=firebase-tools -- firebase emulators:start --only auth,
 
    This development permission is only declared in debug. See [Android's local-network permission guide](https://developer.android.com/privacy-and-security/local-network-permission).
 
-Without `google-services.json`, the app builds and launches with a Firebase configuration message and keeps Activities, Forum, and Profile closed. With the file present, debug targets local emulators by default. The existing `-PastaFirebaseDevCloud=true` debug option explicitly targets the shared dev cloud. Leave it unset for local authentication tests.
+Without `google-services.json`, the emulator debug variant builds and shows a Firebase configuration message. With the file present, debug connects to the local Firebase Auth and Firestore emulators. Use the Functions emulator only for the legacy backend regression suites.
+
+### Cloud APK
+
+Use the **cloudDebug** variant for the Spark project. Put the Firebase Console Android config for `a-sta-sad-dev` and `rs.astasad.app` in `app/src/cloudDebug/google-services.json`, then build and install:
+
+```sh
+./gradlew :app:assembleCloudDebug
+adb install -r app/build/outputs/apk/cloudDebug/app-cloudDebug.apk
+```
+
+The cloud variant needs an internet connection and an invited account. See the [Spark build, bootstrap and verification guide](docs/SPARK_MIGRATION.md#spark-12--firebase-spark-cloud-apk).
 
 #### Test login and logout locally
 
-1. Start the Auth emulator and open **Authentication** in the local Emulator Suite UI at `http://127.0.0.1:4000/auth`. Select **Add user** and create a disposable email/password account using an `example.invalid` address and a password chosen for this run. Use the local emulator UI. No Firestore profile is needed.
+1. [Start and seed both emulators](docs/EMULATOR_SEED.md#start-and-seed). Keep the locally chosen password for sign-in.
 2. In Android Studio, select the **debug** build variant, run the `app` configuration on an Android emulator, and grant the local-network permission on API 37+ as described above.
-3. Enter the test email and a wrong password. Verify the app shows a credential error and stays on Login. Try the correct password and verify it opens Activities.
-4. Force-stop and relaunch the app without clearing data. Verify the persisted session reopens the signed-in area without entering credentials again.
-5. Open **Profil** and tap **Odjavi se**. Verify Login returns and Back cannot reopen a protected tab. Delete the disposable user from the local emulator UI when finished.
+3. Enter a seeded email and a wrong password. Verify the app shows a credential error and stays on Login. With the correct password, check the matching panel below. From each panel, open **Aktivnosti**, **Pitanja**, and **Profil**.
+4. Force-stop and relaunch without clearing app data. Verify the session reopens the correct signed-in area after checking Firestore.
+5. In **Profil**, tap **Odjavi se**. Check that Login returns and Back cannot reopen the protected tabs. Repeat for each role.
 
-`FirebaseAuthRepository(context)` resolves the configured app on first use. Release has no emulator routing. Registration, password reset UI, profile provisioning, and role-based routing are separate tasks.
+| Seeded email | Expected panel |
+| --- | --- |
+| `fb05-admin-01@example.invalid` | Administracija |
+| `fb05-professor-01@example.invalid` | Panel za profesore |
+| `fb05-student-01@example.invalid` | Panel za studente |
+| `fb05-highschool-01@example.invalid` | Panel za srednjoškolce |
+
+Use a disposable emulator session for the following checks:
+
+- While the seeded professor is viewing **Pitanja**, use the Firestore Emulator UI to change only that user's role to `STUDENT`. Verify **Panel za studente** replaces the previous navigation stack.
+- Set that user's profile status to `BANNED`. Verify the Serbian blocked-account message replaces all protected tabs and **Odjavi se** works.
+- To test a missing profile, create an Auth-only disposable account in the Emulator UI. For invalid role data, set a disposable profile's role to an unknown string. Both cases must keep the graph closed and show Retry and Logout. Rules may return the same permission-denied result for both.
+- For unavailable Firestore, sign in, stop the emulator session, and force-stop and relaunch the app. The persisted Auth user alone should show a profile error after the timeout, even if a profile is cached. Restart and reseed with the same password before retrying. If the emulator session lost its account data, sign out and sign in again.
+
+`FirebaseAuthRepository(context)` resolves the configured app on first use. Role navigation requires a server-confirmed Firestore profile and observes it while signed in. Emulator routing is debug-only. Registration, password reset UI, and ordinary profile provisioning are separate tasks.
 
 To run the opt-in auth integration test, start the Auth emulator, select an Android emulator, and use the debug client config and default emulator routing. On API 37 or later, install the debug app and grant local-network access as shown above before running:
 
@@ -130,6 +155,27 @@ To run the opt-in auth integration test, start the Auth emulator, select an Andr
 ```
 
 The test creates and deletes a disposable user in the local Auth emulator and checks the generated reset code. The emulator does not send a real email.
+
+For operator-only admin bootstrap and privileged-account tests, see [Privileged roles and local bootstrap](docs/PRIVILEGED_ROLES.md). These use the local Auth, Firestore, and Functions emulators.
+
+For a repeatable local dataset with sign-in accounts for all four roles, see [Firebase emulator seed data](docs/EMULATOR_SEED.md).
+
+#### Verify the activity feed locally
+
+Start a fresh seeded Auth and Firestore emulator session using the link above. Run the Android debug build and sign in with each of the four accounts in the table. Open **Aktivnosti**. Check that **Od ideje do prototipa** shows **Akademija Svetionik** and scroll to **Prvi koraci u programiranju**. Upcoming cards show availability from the saved reservation counts. Open **Pitanja** and **Profil**, then sign out before switching accounts.
+
+Search for `  pRoToTiPa ` and verify one matching card. Try a phrase from a description, then combine a school, type, and event-time filter. Switch between **Prvo najranije** and **Prvo najkasnije**, then tap **Poništi filtere**. With more than 25 matching server rows, use **Učitaj još** to include subsequent pages in the search and event-time filter.
+
+Open a filtered card and check its full description, organizing school, times, price, and seat counts. Use **Nazad** and verify the same search, filters, and scroll position. For a student, open an upcoming activity with free seats and check the enrollment information. To check the profile guard, open a detail with a disposable seeded account and set that user's status to `BANNED` in the Firestore Emulator UI. The detail should close as the blocked-account message appears. Use a fresh seeded emulator session for later tests.
+
+With the Android emulator attached and the disposable seed password set in the same terminal, run the four-role device regression:
+
+```sh
+./gradlew :app:connectedDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.class=rs.astasad.app.features.activities.ActivityFeedEmulatorTest \
+  -Pandroid.testInstrumentationRunnerArguments.act01FeedEmulator=true \
+  "-Pandroid.testInstrumentationRunnerArguments.act01SeedPassword=$FB05_EMULATOR_PASSWORD"
+```
 
 #### Offline demo data for UI development
 

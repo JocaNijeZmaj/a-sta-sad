@@ -1,6 +1,850 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function roles() {
+      return ['ADMIN', 'PROFESSOR', 'STUDENT', 'HIGHSCHOOL_STUDENT'];
+    }
+
+    function documentId(value) {
+      return value is string && value.size() <= 1500 && value.matches('[^/]+')
+        && value != '.' && value != '..' && !value.matches('__.*__');
+    }
+
+    function nonempty(value) {
+      return value is string && value.size() > 0;
+    }
+
+    function optionalString(data, key) {
+      return data.get(key, null) == null || data[key] is string;
+    }
+
+    function schoolPath(schoolId) {
+      return /databases/$(database)/documents/schools/$(schoolId);
+    }
+
+    function userPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function validAudit(data) {
+      return data.createdAt is timestamp && data.updatedAt is timestamp
+        && data.updatedAt >= data.createdAt;
+    }
+
+    function validProfile(data) {
+      let schoolId = data.get('schoolId', null);
+      let programId = data.get('programId', null);
+      return data.keys().hasAll(['displayName', 'email', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['displayName', 'email', 'role', 'status', 'createdAt', 'updatedAt', 'schoolId', 'programId', 'phone',
+          'invitationId', 'managedFromUpdatedAt', 'deactivatedAt'])
+        && nonempty(data.displayName) && data.displayName.size() <= 100
+        && nonempty(data.email) && data.email.size() <= 254
+        && data.role in roles() && data.status in ['ACTIVE', 'BANNED']
+        && (schoolId != null ? documentId(schoolId) : data.role != 'PROFESSOR')
+        && (programId == null || documentId(programId))
+        && optionalString(data, 'phone') && validAudit(data);
+    }
+
+    function validProgramAssignment(programId, schoolId) {
+      let program = get(/databases/$(database)/documents/programs/$(programId)).data;
+      return program != null && documentId(program.schoolId)
+        && (schoolId != null ? schoolId == program.schoolId : exists(schoolPath(program.schoolId)));
+    }
+
+    function activeProfile(data, allowedRoles) {
+      let schoolId = data.get('schoolId', null);
+      let programId = data.get('programId', null);
+      return validProfile(data) && data.status == 'ACTIVE' && data.role in allowedRoles
+        && (schoolId == null || exists(schoolPath(schoolId)))
+        && (programId == null || validProgramAssignment(programId, schoolId));
+    }
+
+    function callerHasRole(allowedRoles) {
+      return request.auth != null && exists(userPath(request.auth.uid))
+        && activeProfile(get(userPath(request.auth.uid)).data, allowedRoles);
+    }
+
+    function isAdmin() {
+      return callerHasRole(['ADMIN']);
+    }
+
+    function canEnroll() {
+      return callerHasRole(['STUDENT', 'HIGHSCHOOL_STUDENT']);
+    }
+
+    function enrollmentIdPart(id) {
+      return id.toUtf8().toBase64().replace('=+$', '');
+    }
+
+    function enrollmentIdFor(activityId) {
+      return 'v1.' + enrollmentIdPart(activityId) + '.' + enrollmentIdPart(request.auth.uid);
+    }
+
+    function enrollmentPath(id) {
+      return /databases/$(database)/documents/enrollments/$(id);
+    }
+
+    function activityPath(id) {
+      return /databases/$(database)/documents/activities/$(id);
+    }
+
+    function rosterRemovalPath(activityId) {
+      return /databases/$(database)/documents/_rosterRemovals/$(activityId);
+    }
+
+    function invitationPath(code) {
+      return /databases/$(database)/documents/rosterInvitations/$(code);
+    }
+
+    function rosterAdditionPath(activityId) {
+      return /databases/$(database)/documents/_rosterAdditions/$(activityId);
+    }
+
+    function validInvitationCode(code) {
+      return code is string && code.matches('[a-f0-9]{32}');
+    }
+
+    function canonicalRosterEnrollment(id, row) {
+      return documentId(row.activityId) && documentId(row.studentId)
+        && id == 'v1.' + enrollmentIdPart(row.activityId) + '.' + enrollmentIdPart(row.studentId);
+    }
+
+    function rosterManagerFor(activity) {
+      let profile = get(userPath(request.auth.uid)).data;
+      return activity != null && activeProfile(profile, ['ADMIN', 'PROFESSOR'])
+        && (profile.role == 'ADMIN' || profile.schoolId == activity.schoolId);
+    }
+
+    function canReadActivityRoster(activityId) {
+      return request.auth != null && documentId(activityId)
+        && rosterManagerFor(get(activityPath(activityId)).data);
+    }
+
+    function validSignup(before, after, activityId, isNew) {
+      return after.studentId == request.auth.uid
+        && validSignupFields(before, after, activityId, isNew)
+        && (!('participantDisplayName' in after)
+          || after.participantDisplayName == get(userPath(request.auth.uid)).data.displayName);
+    }
+
+    function validSignupFields(before, after, activityId, isNew) {
+      let fields = ['activityId', 'studentId', 'status', 'createdAt', 'updatedAt'];
+      return after.keys().hasAll(fields) && after.keys().hasOnly(fields.concat(['participantDisplayName']))
+        && after.activityId == activityId
+        && after.status == 'ACTIVE' && after.updatedAt == request.time && validAudit(after)
+        && (isNew ? after.createdAt == request.time :
+          before.activityId == activityId && before.studentId == after.studentId
+          && before.status == 'CANCELLED' && validAudit(before)
+          && optionalString(before, 'cancellationReason') && optionalString(before, 'completionNote')
+          && after.createdAt == before.createdAt && after.updatedAt > before.updatedAt);
+    }
+
+    function validCancellation(before, after) {
+      let reason = after.cancellationReason;
+      return before.studentId == request.auth.uid && validCancellationTransition(before, after)
+        && nonempty(reason) && reason.size() <= 1000
+        && reason == reason.trim() && reason.matches('(?s).*[^\\s\\p{Z}].*');
+    }
+
+    function validCancellationTransition(before, after) {
+      return before.status == 'ACTIVE'
+        && validAudit(before) && after.updatedAt == request.time && after.updatedAt > before.updatedAt
+        && after.status == 'CANCELLED' && after.cancelledFromUpdatedAt == before.updatedAt
+        && after.diff(before).affectedKeys().hasOnly(
+          ['status', 'cancellationReason', 'cancelledFromUpdatedAt', 'updatedAt']);
+    }
+
+    function matchingRosterRemoval(activityId, id) {
+      let witness = getAfter(rosterRemovalPath(activityId)).data;
+      return witness.enrollmentId == id && witness.updatedAt == request.time;
+    }
+
+    function hasRosterRole() {
+      return get(userPath(request.auth.uid)).data.role in ['ADMIN', 'PROFESSOR'];
+    }
+
+    function matchingSeatChange(activityId, delta) {
+      let path = activityPath(activityId);
+      let next = getAfter(path).data;
+      return next.updatedAt == request.time && next.reservedSeatCount == get(path).data.reservedSeatCount + delta;
+    }
+
+    function liveInvitation(data) {
+      return data.expiresAt is timestamp && request.time < data.expiresAt;
+    }
+
+    function invitedParticipantActive(data) {
+      let participant = get(userPath(data.participantUid)).data;
+      return activeProfile(participant, ['STUDENT', 'HIGHSCHOOL_STUDENT'])
+        && data.participantDisplayName == participant.displayName;
+    }
+
+    function validRosterSeatReservation(activityId, before, after) {
+      return validEnrollmentSeatChange(before, after, 1) && signupOpen(before)
+        && rosterManagerFor(before) && additionConsumesInvitation(activityId);
+    }
+
+    function additionConsumesInvitation(activityId) {
+      let marker = getAfter(rosterAdditionPath(activityId)).data;
+      let path = invitationPath(marker.code);
+      let prior = get(path).data;
+      let next = getAfter(path).data;
+      return marker.updatedAt == request.time && prior.activityId == activityId
+        && prior.redeemedAt == null && next.redeemedAt == request.time && next.redeemedBy == request.auth.uid;
+    }
+
+    function validRosterAddition(id, before, after, isNew) {
+      let marker = getAfter(rosterAdditionPath(after.activityId)).data;
+      return marker.enrollmentId == id && marker.updatedAt == request.time
+        && validSignupFields(before, after, after.activityId, isNew)
+        && matchingSeatChange(after.activityId, 1);
+    }
+
+    function validInvitationRedemption(code, before, after) {
+      let marker = getAfter(rosterAdditionPath(before.activityId)).data;
+      let path = enrollmentPath(marker.enrollmentId);
+      let enrolled = getAfter(path).data;
+      return before.redeemedAt == null && liveInvitation(before)
+        && after.redeemedAt == request.time && after.redeemedBy == request.auth.uid
+        && after.diff(before).affectedKeys().hasOnly(['redeemedAt', 'redeemedBy'])
+        && marker.code == code && marker.updatedAt == request.time
+        && (!exists(path) || get(path).data.status == 'CANCELLED')
+        && enrolled.activityId == before.activityId && enrolled.studentId == before.participantUid
+        && enrolled.status == 'ACTIVE' && enrolled.updatedAt == request.time
+        && enrolled.participantDisplayName == before.participantDisplayName
+        && invitedParticipantActive(before);
+    }
+
+    function validRosterSeatRelease(activityId, before, after) {
+      let witness = getAfter(rosterRemovalPath(activityId)).data;
+      return before.reservedSeatCount > 0 && before.status in ['PUBLISHED', 'CANCELLED', 'REMOVED']
+        && validEnrollmentSeatChange(before, after, -1) && rosterManagerFor(before)
+        && witness.updatedAt == request.time && documentId(witness.enrollmentId)
+        && rosterEnrollmentWasCancelled(activityId, witness.enrollmentId);
+    }
+
+    function rosterEnrollmentWasCancelled(activityId, id) {
+      let path = enrollmentPath(id);
+      let before = get(path).data;
+      let after = getAfter(path).data;
+      return before.activityId == activityId && before.status == 'ACTIVE'
+        && after.status == 'CANCELLED' && after.updatedAt == request.time;
+    }
+
+    function validCompletion(before, after, activityId) {
+      return before.studentId == request.auth.uid && before.status == 'ACTIVE'
+        && validAudit(before) && after.updatedAt == request.time && after.updatedAt > before.updatedAt
+        && after.completedFromUpdatedAt == before.updatedAt
+        && (!('completionNote' in after) || validCompletionNote(after.completionNote))
+        && after.diff(before).affectedKeys().hasOnly(
+          ['status', 'completionNote', 'completedFromUpdatedAt', 'updatedAt'])
+        && activityAllowsCompletion(activityId);
+    }
+
+    function validCompletionNote(note) {
+      return nonempty(note) && note.size() <= 1000
+        && note == note.trim() && note.matches('(?s).*[^\\s\\p{Z}].*');
+    }
+
+    function activityAllowsCompletion(activityId) {
+      let path = activityPath(activityId);
+      let activity = get(path).data;
+      let terms = activity.get('timeSlots', []);
+      return activity.status == 'PUBLISHED' && activity.startsAt is timestamp && activity.endsAt is timestamp
+        && activity.startsAt < activity.endsAt && activity.endsAt <= request.time && validAudit(activity)
+        // Schedule writes enforce chronological order.
+        && (!('timeSlots' in activity) || (terms is list && terms.size() > 0 && terms.size() <= 24
+          && terms[terms.size() - 1].endsAt == activity.endsAt))
+        && activity.capacity is int && activity.capacity > 0 && activity.capacity <= 2147483647
+        && activity.reservedSeatCount is int && activity.reservedSeatCount > 0
+        && activity.reservedSeatCount <= activity.capacity
+        && getAfter(path).data == activity;
+    }
+
+    function validEnrollmentSeatChange(before, after, delta) {
+      return before.startsAt is timestamp && before.endsAt is timestamp
+        && before.startsAt < before.endsAt && validAudit(before)
+        && before.capacity is int && before.capacity > 0 && before.capacity <= 2147483647
+        && before.reservedSeatCount is int && before.reservedSeatCount >= 0
+        && before.reservedSeatCount <= before.capacity
+        && after.diff(before).affectedKeys().hasOnly(['reservedSeatCount', 'updatedAt'])
+        && after.reservedSeatCount is int && after.reservedSeatCount == before.reservedSeatCount + delta
+        && after.updatedAt == request.time && validAudit(after);
+    }
+
+    function signupOpen(before) {
+      return before.status == 'PUBLISHED' && request.time < before.startsAt
+        // Explicit schedule writes bind startsAt to the first term.
+        && (!('timeSlots' in before) || (before.timeSlots is list && before.timeSlots.size() > 0
+          && before.timeSlots[0].startsAt == before.startsAt))
+        && before.reservedSeatCount < before.capacity;
+    }
+
+    function isCreationAudit() {
+      return request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function isUpdateAudit() {
+      return request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function validSchool(data) {
+      return data.keys().hasAll(['name', 'city', 'description', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'city', 'description', 'website', 'createdAt', 'updatedAt'])
+        && nonempty(data.name) && nonempty(data.city) && nonempty(data.description)
+        && optionalString(data, 'website') && validAudit(data);
+    }
+
+    function validProgram(data) {
+      return data.keys().hasAll(['schoolId', 'title', 'description', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['schoolId', 'title', 'description', 'createdAt', 'updatedAt'])
+        && documentId(data.schoolId) && nonempty(data.title) && nonempty(data.description)
+        && validAudit(data) && existsAfter(schoolPath(data.schoolId));
+    }
+
+    function catalogSchoolIsActive(schoolId) {
+      let school = getAfter(schoolPath(schoolId)).data;
+      return school != null && !school.keys().hasAny(['archivedAt', 'archivedFromUpdatedAt']);
+    }
+
+    function canArchiveCatalog(before, after) {
+      return !before.keys().hasAny(['archivedAt', 'archivedFromUpdatedAt'])
+        && before.updatedAt is timestamp && before.createdAt is timestamp && before.updatedAt >= before.createdAt
+        && request.time > before.updatedAt && after.updatedAt == request.time
+        && after.archivedAt == request.time && after.archivedFromUpdatedAt == before.updatedAt
+        && after.diff(before).affectedKeys().hasOnly(['archivedAt', 'archivedFromUpdatedAt', 'updatedAt'])
+        && callerHasRole(['ADMIN']);
+    }
+
+    function accountInvitePath(code) {
+      return /databases/$(database)/documents/accountInvitations/$(code);
+    }
+
+    function adminWritePath() {
+      return /databases/$(database)/documents/_accountAdmin/writes;
+    }
+
+    function legacyAccountPath(uid) {
+      return /databases/$(database)/documents/_managedAccountLifecycle/$(uid);
+    }
+
+    function accountCode(code) {
+      return code is string && code.matches('[0-9a-f]{64}');
+    }
+
+    function inviteEmailMatches(invite) {
+      return request.auth != null && request.auth.token.email_verified == true
+        && request.auth.token.email is string && request.auth.token.email.lower() == invite.email;
+    }
+
+    function activeAccountAssignment(schoolId, role) {
+      return schoolId == null ? role != 'PROFESSOR' : documentId(schoolId) && catalogSchoolIsActive(schoolId);
+    }
+
+    function validAccountInvite(data) {
+      let fields = ['email', 'displayName', 'role', 'schoolId', 'issuerUid', 'createdAt', 'expiresAt'];
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields)
+        && data.email is string && data.email.size() <= 254 && data.email == data.email.lower()
+        && data.email.matches('[^\\s@]+@[^\\s@]+[.][^\\s@]+')
+        && nonempty(data.displayName) && data.displayName.size() <= 100
+        && data.displayName.matches('(?s).*[^\\s\\p{Z}].*')
+        && data.role in roles() && activeAccountAssignment(data.schoolId, data.role)
+        && data.issuerUid == request.auth.uid && data.createdAt == request.time
+        && data.expiresAt is timestamp && data.expiresAt > request.time
+        && data.expiresAt <= request.time + duration.value(24, 'h');
+    }
+
+    function inviteIsRedeemable(data) {
+      return inviteEmailMatches(data) && !data.keys().hasAny(['redeemedBy', 'redeemedAt'])
+        && data.expiresAt > request.time && activeAccountAssignment(data.schoolId, data.role)
+        && activeProfile(get(userPath(data.issuerUid)).data, ['ADMIN']);
+    }
+
+    function profileAgreesWithInvite(profile, invite, code) {
+      return profile.invitationId == code && profile.email == invite.email
+        && profile.displayName == invite.displayName && profile.role == invite.role
+        && profile.get('schoolId', null) == invite.schoolId
+        && profile.status == 'ACTIVE' && profile.createdAt == request.time && profile.updatedAt == request.time
+        && profile.keys().hasOnly(['invitationId', 'email', 'displayName', 'role', 'schoolId', 'status', 'createdAt', 'updatedAt']);
+    }
+
+    function acceptsAccountInvite(profile) {
+      let code = profile.invitationId;
+      let path = accountInvitePath(code);
+      let invite = get(path).data;
+      let after = getAfter(path).data;
+      return accountCode(code) && inviteIsRedeemable(invite)
+        && profileAgreesWithInvite(profile, invite, code)
+        && after.redeemedBy == request.auth.uid && after.redeemedAt == request.time;
+    }
+
+    match /accountInvitations/{code} {
+      allow create: if callerHasRole(['ADMIN']) && accountCode(code) && validAccountInvite(request.resource.data);
+      allow get: if request.auth != null
+        && ((resource != null && resource.data.issuerUid == request.auth.uid && callerHasRole(['ADMIN']))
+          || (resource != null && !resource.data.keys().hasAny(['redeemedAt'])
+            && resource.data.expiresAt > request.time && inviteEmailMatches(resource.data)));
+      allow update: if accountCode(code) && inviteIsRedeemable(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['redeemedBy', 'redeemedAt'])
+        && request.resource.data.redeemedBy == request.auth.uid && request.resource.data.redeemedAt == request.time
+        && !exists(userPath(request.auth.uid))
+        && profileAgreesWithInvite(getAfter(userPath(request.auth.uid)).data, resource.data, code);
+    }
+
+    match /_managedAccountLifecycle/{uid} {
+      // Preserve the terminal status of old emulator-managed accounts.
+      allow get: if callerHasRole(['ADMIN']) && exists(userPath(uid));
+    }
+
+    match /_accountAdmin/writes {
+      allow get: if callerHasRole(['ADMIN']);
+      allow create, update: if validAdminWitness(request.resource.data);
+
+      function validAdminWitness(data) {
+        let target = userPath(data.targetUid);
+        let before = get(target).data;
+        let after = getAfter(target).data;
+        return request.auth != null && documentId(data.targetUid) && data.targetUid != request.auth.uid
+          && data.keys().hasOnly(['targetUid', 'updatedAt', 'previousUpdatedAt'])
+          && data.updatedAt == request.time
+          && (resource == null ? data.previousUpdatedAt == null
+            : data.previousUpdatedAt == resource.data.updatedAt && resource.data.updatedAt < request.time)
+          && before.updatedAt < request.time && after.updatedAt == request.time
+          && after.managedFromUpdatedAt == before.updatedAt;
+      }
+    }
+
+    function validManagedAccountEdit(before, after, changed) {
+      let targetedFields = ['displayName', 'phone', 'role', 'schoolId'];
+      let assignmentChanged = changed.hasAny(['schoolId', 'role']);
+      let school = after.get('schoolId', null);
+      let program = after.get('programId', null);
+      return changed.hasAny(targetedFields) && changed.hasOnly(targetedFields.concat(['managedFromUpdatedAt', 'updatedAt']))
+        && (!assignmentChanged || activeAccountAssignment(school, after.role))
+        && (program == null || validProgramAssignment(program, school));
+    }
+
+    function validManagedAccountStatus(before, after, changed) {
+      return changed.hasOnly(['status', 'deactivatedAt', 'managedFromUpdatedAt', 'updatedAt'])
+        && (changed.hasAny(['deactivatedAt']) ? after.deactivatedAt == request.time && after.status == 'BANNED'
+          : after.status != before.status && before.status in ['ACTIVE', 'BANNED'] && after.status in ['ACTIVE', 'BANNED']);
+    }
+
+    function validAdminProfileChange(uid, before, after) {
+      let changed = after.diff(before).affectedKeys();
+      let witness = getAfter(adminWritePath()).data;
+      return request.auth != null && !isOwner(uid) && callerHasRole(['ADMIN'])
+        && !before.keys().hasAny(['deactivatedAt']) && !exists(legacyAccountPath(uid))
+        && validProfile(before) && validProfile(after)
+        && after.managedFromUpdatedAt == before.updatedAt && after.updatedAt == request.time
+        && before.updatedAt < request.time && witness.targetUid == uid && witness.updatedAt == request.time
+        && (changed.hasAny(['status', 'deactivatedAt'])
+          ? validManagedAccountStatus(before, after, changed) : validManagedAccountEdit(before, after, changed));
+    }
+
+    match /users/{uid} {
+      // A banned owner can still read their own status.
+      allow get: if callerHasRole(['ADMIN']) || (isOwner(uid) && (resource == null || validProfile(resource.data)));
+      allow list: if callerHasRole(['ADMIN']);
+      allow update: if isOwner(uid) && activeProfile(resource.data, roles())
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'phone', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasAny(['displayName', 'phone'])
+        && validProfile(request.resource.data) && isUpdateAudit();
+      allow create: if isOwner(uid) && acceptsAccountInvite(request.resource.data);
+      allow update: if validAdminProfileChange(uid, resource.data, request.resource.data);
+    }
+
+    match /schools/{schoolId} {
+      allow read: if callerHasRole(roles());
+      allow create: if isAdmin() && validSchool(request.resource.data) && isCreationAudit();
+      allow update: if isAdmin() && validSchool(request.resource.data)
+        && !resource.data.keys().hasAny(['archivedAt', 'archivedFromUpdatedAt']) && isUpdateAudit();
+      allow update: if canArchiveCatalog(resource.data, request.resource.data);
+    }
+
+    match /programs/{programId} {
+      allow read: if callerHasRole(roles());
+      allow create: if isAdmin() && validProgram(request.resource.data) && isCreationAudit()
+        && catalogSchoolIsActive(request.resource.data.schoolId);
+      allow update: if isAdmin() && validProgram(request.resource.data) && isUpdateAudit()
+        && !resource.data.keys().hasAny(['archivedAt', 'archivedFromUpdatedAt'])
+        && request.resource.data.schoolId == resource.data.schoolId;
+      allow update: if canArchiveCatalog(resource.data, request.resource.data);
+    }
+
+    function scheduleCheckPath(activityId, part) {
+      return /databases/$(database)/documents/activities/$(activityId)/scheduleChecks/$(part);
+    }
+
+    function validScheduleTerm(terms, ids, index) {
+      let term = terms[index];
+      let id = term.id;
+      return term.keys().hasOnly(['id', 'startsAt', 'endsAt'])
+        && id == ids[index] && id is string && id.toUtf8().size() <= 1500 && id == id.trim()
+        && id.matches('[^/\\x00-\\x1f\\x7f]+') && !id.matches('[.]{1,2}|__.*__')
+        && term.startsAt is timestamp && term.endsAt is timestamp && term.startsAt < term.endsAt
+        && (index == 0 || terms[index - 1].endsAt <= term.startsAt);
+    }
+
+    function validScheduleSection(terms, ids, offset) {
+      let size = terms.size();
+      return (offset >= size || validScheduleTerm(terms, ids, offset))
+        && (offset + 1 >= size || validScheduleTerm(terms, ids, offset + 1))
+        && (offset + 2 >= size || validScheduleTerm(terms, ids, offset + 2))
+        && (offset + 3 >= size || validScheduleTerm(terms, ids, offset + 3))
+        && (offset + 4 >= size || validScheduleTerm(terms, ids, offset + 4))
+        && (offset + 5 >= size || validScheduleTerm(terms, ids, offset + 5))
+        && (offset + 6 >= size || validScheduleTerm(terms, ids, offset + 6))
+        && (offset + 7 >= size || validScheduleTerm(terms, ids, offset + 7));
+    }
+
+    function validActivityScheduleEdit(activityId, before, after) {
+      let terms = after.timeSlots;
+      return before.status in ['PUBLISHED', 'CANCELLED']
+        && before.updatedAt is timestamp && after.schedulePreviousUpdatedAt == before.updatedAt
+        && after.updatedAt == request.time && request.time > before.updatedAt
+        && after.diff(before).affectedKeys().hasOnly(
+          ['timeSlots', 'startsAt', 'endsAt', 'schedulePreviousUpdatedAt', 'updatedAt'])
+        && terms is list && terms.size() >= 1 && terms.size() <= 24
+        && after.startsAt == terms[0].startsAt && after.endsAt == terms[terms.size() - 1].endsAt
+        && getAfter(scheduleCheckPath(activityId, 'first')).data.updatedAt == request.time
+        && getAfter(scheduleCheckPath(activityId, 'middle')).data.updatedAt == request.time
+        && getAfter(scheduleCheckPath(activityId, 'last')).data.updatedAt == request.time;
+    }
+
+    match /activities/{activityId}/scheduleChecks/{part} {
+      function validCheck(activityId, part) {
+        let before = get(activityPath(activityId)).data;
+        let after = getAfter(activityPath(activityId)).data;
+        let check = request.resource.data;
+        let ids = part == 'first' ? check.ids : getAfter(scheduleCheckPath(activityId, 'first')).data.ids;
+        return part in ['first', 'middle', 'last'] && request.auth != null
+          && check.keys().hasOnly(part == 'first' ? ['ids', 'updatedAt'] : ['updatedAt'])
+          && check.updatedAt == request.time && (resource == null || resource.data.updatedAt < request.time)
+          && before.updatedAt < request.time && after.updatedAt == request.time
+          && after.schedulePreviousUpdatedAt == before.updatedAt
+          && ids is list && ids.size() == after.timeSlots.size() && ids.toSet().size() == ids.size()
+          // Each check validates a third of the same proposed activity, including its preceding boundary.
+          && validScheduleSection(after.timeSlots, ids, part == 'first' ? 0 : part == 'middle' ? 8 : 16);
+      }
+
+      allow create, update: if validCheck(activityId, part);
+    }
+
+    match /activities/{activityId} {
+      function ownsActivitySchool(schoolId) {
+        return callerHasRole(['PROFESSOR'])
+          && get(userPath(request.auth.uid)).data.schoolId == schoolId;
+      }
+
+      function activityText(value) {
+        return value is string && value.matches('(?s).*[^\\s\\p{Z}].*');
+      }
+
+      function validActivity(data) {
+        let fields = ['schoolId', 'authorId', 'title', 'description', 'type', 'startsAt', 'endsAt',
+          'location', 'capacity', 'cost', 'reservedSeatCount', 'status', 'createdAt', 'updatedAt'];
+        let visits = data.get('visitCount', null);
+        return data.keys().hasAll(fields) && data.keys().hasOnly(fields.concat(['visitCount', 'timeSlots', 'schedulePreviousUpdatedAt']))
+          && documentId(data.schoolId) && documentId(data.authorId)
+          && activityText(data.title) && activityText(data.description) && activityText(data.location)
+          && data.type in ['FAIR', 'SCHOOL_TOUR', 'WORKSHOP']
+          && data.startsAt is timestamp && data.endsAt is timestamp && data.startsAt < data.endsAt
+          && data.capacity is int && data.capacity > 0 && data.capacity <= 2147483647
+          && data.cost is int && data.cost >= 0
+          && data.reservedSeatCount is int && data.reservedSeatCount >= 0 && data.reservedSeatCount <= data.capacity
+          && (visits == null || (visits is int && visits >= 0 && visits <= 2147483647))
+          && data.status in ['PUBLISHED', 'CANCELLED', 'REMOVED']
+          && validAudit(data) && existsAfter(schoolPath(data.schoolId));
+      }
+
+      function validActivityEdit(before, after) {
+        let changed = after.diff(before).affectedKeys();
+        let formFields = ['title', 'description', 'type', 'location', 'capacity', 'cost'];
+        let editable = before.keys().hasAny(['timeSlots']) ? formFields : formFields.concat(['startsAt', 'endsAt']);
+        return before.status in ['PUBLISHED', 'CANCELLED'] &&
+          ((after.status == before.status && changed.hasOnly(editable.concat(['updatedAt']))
+            && changed.hasAny(editable))
+          || (changed.hasOnly(['status', 'updatedAt'])
+            && (after.status == 'REMOVED' || (before.status == 'PUBLISHED' && after.status == 'CANCELLED'))));
+      }
+
+      allow get, list: if isAdmin()
+        || (resource.data.status == 'PUBLISHED' && callerHasRole(roles()))
+        || ownsActivitySchool(resource.data.schoolId);
+
+      allow create: if (isAdmin() || ownsActivitySchool(request.resource.data.schoolId))
+        && validActivity(request.resource.data) && isCreationAudit()
+        && catalogSchoolIsActive(request.resource.data.schoolId)
+        && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.status == 'PUBLISHED'
+        && request.resource.data.reservedSeatCount == 0
+        && !request.resource.data.keys().hasAny(['visitCount', 'timeSlots', 'schedulePreviousUpdatedAt']);
+
+      allow update: if request.resource.data.reservedSeatCount == resource.data.reservedSeatCount
+        && request.auth != null
+        && (request.resource.data.get('schedulePreviousUpdatedAt', null) != resource.data.get('schedulePreviousUpdatedAt', null)
+          ? (validActivityScheduleEdit(activityId, resource.data, request.resource.data) && rosterManagerFor(resource.data))
+          : validActivityEdit(resource.data, request.resource.data)
+            && (isAdmin() || ownsActivitySchool(resource.data.schoolId))
+            && validActivity(request.resource.data) && isUpdateAudit());
+      allow update: if canEnroll() && validSeatChange(activityId);
+      allow update: if request.auth != null && hasRosterRole()
+        && validRosterSeatRelease(activityId, resource.data, request.resource.data);
+      allow update: if request.auth != null && hasRosterRole()
+        && validRosterSeatReservation(activityId, resource.data, request.resource.data);
+
+      function validSeatChange(activityId) {
+        let before = resource.data;
+        let after = request.resource.data;
+        let signup = after.reservedSeatCount > before.reservedSeatCount;
+        return validEnrollmentSeatChange(before, after, signup ? 1 : -1)
+          && (signup ? signupOpen(before) :
+            before.status in ['PUBLISHED', 'CANCELLED', 'REMOVED'] && before.reservedSeatCount > 0)
+          && hasMatchingEnrollmentChange(activityId, signup);
+      }
+
+      function hasMatchingEnrollmentChange(activityId, signup) {
+        let path = enrollmentPath(enrollmentIdFor(activityId));
+        let next = getAfter(path).data;
+        return next.updatedAt == request.time
+          && (signup ? next.status == 'ACTIVE' && (!exists(path) || get(path).data.status == 'CANCELLED') :
+            next.status == 'CANCELLED' && get(path).data.status == 'ACTIVE');
+      }
+      // Removal is a status update. The document remains for enrollment history.
+    }
+
+    match /questions/{questionId} {
+      function questionText(value, maximum) {
+        return value is string && value.size() <= maximum && value.matches('(?s).*[^\\s\\p{Z}].*');
+      }
+
+      function tagAtValid(tags, index) {
+        return tags.size() <= index || (tags[index] is string && tags[index].size() <= 24
+          && tags[index].matches('[a-z0-9čćžšđ]+([ -][a-z0-9čćžšđ]+)*'));
+      }
+
+      function validTags(tags) {
+        return tags is list && tags.size() <= 5 && tags.toSet().size() == tags.size()
+          && tagAtValid(tags, 0) && tagAtValid(tags, 1) && tagAtValid(tags, 2)
+          && tagAtValid(tags, 3) && tagAtValid(tags, 4);
+      }
+
+      function validNewQuestion(data) {
+        let fields = ['authorId', 'title', 'body', 'tags', 'status', 'publishedAnswerCount', 'createdAt', 'updatedAt'];
+        let schoolId = data.get('schoolId', null);
+        return data.keys().hasAll(fields) && data.keys().hasOnly(fields.concat(['schoolId', 'acceptedAnswerId']))
+          && data.authorId == request.auth.uid && documentId(data.authorId)
+          && questionText(data.title, 120) && questionText(data.body, 3000)
+          && validTags(data.tags) && data.status == 'PUBLISHED'
+          && data.publishedAnswerCount is int && data.publishedAnswerCount == 0
+          && data.get('acceptedAnswerId', null) == null
+          && (schoolId == null || (documentId(schoolId) && catalogSchoolIsActive(schoolId)))
+          && data.createdAt == request.time && data.updatedAt == request.time;
+      }
+
+      allow get, list: if resource.data.status == 'PUBLISHED' && callerHasRole(roles());
+      allow create: if callerHasRole(['HIGHSCHOOL_STUDENT'])
+        && validNewQuestion(request.resource.data);
+      allow update: if authorizedQuestionAnswerUpdate(questionId);
+    }
+
+    function questionPath(questionId) {
+      return /databases/$(database)/documents/questions/$(questionId);
+    }
+
+    function answerPath(answerId) {
+      return /databases/$(database)/documents/answers/$(answerId);
+    }
+
+    function answerChangePath(questionId) {
+      return /databases/$(database)/documents/_answerChanges/$(questionId);
+    }
+
+    function canWriteAnswer() {
+      return callerHasRole(['STUDENT', 'PROFESSOR']);
+    }
+
+    function hasPublishedQuestion(questionId) {
+      return documentId(questionId) && get(questionPath(questionId)).data.status == 'PUBLISHED';
+    }
+
+    function answerText(value, maximum) {
+      return value is string && value.size() > 0 && value.size() <= maximum
+        && value.matches('(?s).*[^\\s\\p{Z}].*');
+    }
+
+    function validAnswerCount(count) {
+      return count is int && count >= 0 && count <= 2147483647;
+    }
+
+    function freshAnswerChange(questionId, answerId, delta) {
+      let path = answerChangePath(questionId);
+      let marker = getAfter(path).data;
+      return marker.answerId == answerId && marker.delta == delta && marker.updatedAt == request.time
+        && (!exists(path) || get(path).data.updatedAt < request.time);
+    }
+
+    function validQuestionAnswerCount(before, after, answerId, delta) {
+      let accepted = before.get('acceptedAnswerId', null);
+      return before.status == 'PUBLISHED'
+        && validAnswerCount(before.publishedAnswerCount) && validAnswerCount(after.publishedAnswerCount)
+        && after.publishedAnswerCount == before.publishedAnswerCount + delta
+        && before.updatedAt is timestamp && request.time > before.updatedAt && after.updatedAt == request.time
+        && after.diff(before).affectedKeys().hasOnly(
+          delta == -1 && accepted == answerId
+            ? ['publishedAnswerCount', 'updatedAt', 'acceptedAnswerId']
+            : ['publishedAnswerCount', 'updatedAt'])
+        && (delta != -1 || accepted != answerId || !after.keys().hasAny(['acceptedAnswerId']));
+    }
+
+    function matchingAnswerTransition(questionId, answerId, delta) {
+      let path = answerPath(answerId);
+      let answer = getAfter(path).data;
+      return answer.questionId == questionId && answer.authorId == request.auth.uid
+        && answer.updatedAt == request.time
+        && (delta == 1 ? answer.status == 'PUBLISHED' && !exists(path)
+          : answer.status == 'HIDDEN' && get(path).data.status == 'PUBLISHED');
+    }
+
+    function authorizedQuestionAnswerUpdate(questionId) {
+      let marker = getAfter(answerChangePath(questionId)).data;
+      return request.auth != null && documentId(marker.answerId) && marker.delta in [-1, 1]
+        && freshAnswerChange(questionId, marker.answerId, marker.delta)
+        && validQuestionAnswerCount(resource.data, request.resource.data, marker.answerId, marker.delta)
+        && matchingAnswerTransition(questionId, marker.answerId, marker.delta);
+    }
+
+    match /_answerChanges/{questionId} {
+      allow create, update: if validMarker();
+
+      function validMarker() {
+        let marker = request.resource.data;
+        let path = questionPath(questionId);
+        return request.auth != null && documentId(questionId)
+          && marker.keys().hasOnly(['answerId', 'delta', 'updatedAt'])
+          && documentId(marker.answerId) && marker.delta in [-1, 1] && marker.updatedAt == request.time
+          && (resource == null || resource.data.updatedAt < request.time)
+          && validQuestionAnswerCount(get(path).data, getAfter(path).data, marker.answerId, marker.delta);
+      }
+    }
+
+    match /answers/{answerId} {
+      function validAnswerCreation(data) {
+        let fields = ['questionId', 'authorId', 'body', 'status', 'upvoteCount', 'createdAt', 'updatedAt'];
+        return data.keys().hasAll(fields) && data.keys().hasOnly(fields)
+          && answerId.matches('[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
+          && data.authorId == request.auth.uid && answerText(data.body, 3000)
+          && data.status == 'PUBLISHED' && data.upvoteCount is int && data.upvoteCount == 0
+          && data.createdAt == request.time && data.updatedAt == request.time
+          && documentId(data.questionId) && freshAnswerChange(data.questionId, answerId, 1);
+      }
+
+      function validOwnAnswerUpdate(before, after) {
+        let changed = after.diff(before).affectedKeys();
+        return before.authorId == request.auth.uid && before.status == 'PUBLISHED'
+          && before.createdAt is timestamp && before.updatedAt is timestamp
+          && before.updatedAt >= before.createdAt && request.time > before.updatedAt
+          && after.previousUpdatedAt == before.updatedAt && after.updatedAt == request.time
+          && hasPublishedQuestion(before.questionId)
+          && (after.status == 'PUBLISHED'
+            ? changed.hasOnly(['body', 'updatedAt', 'previousUpdatedAt']) && answerText(after.body, 3000)
+            : after.status == 'HIDDEN' && changed.hasOnly(['status', 'updatedAt', 'previousUpdatedAt'])
+              && freshAnswerChange(before.questionId, answerId, -1));
+      }
+
+      allow get, list: if resource.data.status == 'PUBLISHED' && callerHasRole(roles())
+        && hasPublishedQuestion(resource.data.questionId);
+      // An author can reconcile a removal done by this protocol using an exact document read.
+      allow get: if resource.data.status == 'HIDDEN' && isOwner(resource.data.authorId)
+        && resource.data.get('previousUpdatedAt', null) is timestamp
+        && canWriteAnswer() && hasPublishedQuestion(resource.data.questionId);
+      allow create: if canWriteAnswer() && validAnswerCreation(request.resource.data);
+      allow update: if canWriteAnswer() && validOwnAnswerUpdate(resource.data, request.resource.data);
+    }
+
+    match /enrollments/{enrollmentId} {
+      function ownsEnrollment() {
+        return canEnroll() && resource.data.studentId == request.auth.uid;
+      }
+
+      allow get: if ownsEnrollment();
+      // Transaction lookup of an absent enrollment is limited to the caller's ID suffix.
+      allow get: if resource == null && canEnroll()
+        && enrollmentId.matches('v1[.][A-Za-z0-9_-]+[.]' + enrollmentIdPart(request.auth.uid));
+      allow get: if canonicalRosterEnrollment(enrollmentId, resource.data)
+        && canReadActivityRoster(resource.data.activityId);
+      // A page uses 25 results and one lookahead. Rules require an owner-scoped query.
+      allow list: if request.query.limit <= 26 && ownsEnrollment();
+      allow list: if request.query.limit <= 26 && canReadActivityRoster(resource.data.activityId);
+
+      allow create, update: if canEnroll() && documentId(request.resource.data.activityId)
+        && request.resource.data.activityId == request.resource.data.activityId.trim()
+        && request.resource.data.activityId.matches('[^\\x00-\\x1f\\x7f]+')
+        && enrollmentId == enrollmentIdFor(request.resource.data.activityId)
+        && validEnrollmentChange(request.resource.data.activityId);
+
+      allow create, update: if request.auth != null && request.resource.data.status == 'ACTIVE'
+        && hasRosterRole() && canonicalRosterEnrollment(enrollmentId, request.resource.data)
+        && validRosterAddition(enrollmentId, resource == null ? {} : resource.data, request.resource.data, resource == null);
+
+      // The paired activity write checks the manager's full profile and school scope.
+      allow update: if request.auth != null && hasRosterRole() && canonicalRosterEnrollment(enrollmentId, resource.data)
+        && validCancellationTransition(resource.data, request.resource.data)
+        && request.resource.data.cancellationReason == 'Prijavu je otkazao organizator aktivnosti.'
+        && matchingRosterRemoval(resource.data.activityId, enrollmentId)
+        && matchingSeatChange(resource.data.activityId, -1);
+
+      function validEnrollmentChange(activityId) {
+        let after = request.resource.data;
+        let isNew = resource == null;
+        return after.status == 'ACTIVE'
+          ? validSignup(isNew ? {} : resource.data, after, activityId, isNew) && matchingSeatChange(activityId, 1)
+          : !isNew && (after.status == 'COMPLETED' ? validCompletion(resource.data, after, activityId) :
+              validCancellation(resource.data, after) && matchingSeatChange(activityId, -1));
+      }
+    }
+
+    match /_rosterRemovals/{activityId} {
+      // Identifies the enrollment for getAfter() without publishing it on the activity.
+      allow create, update: if request.auth != null
+        && request.resource.data.keys().hasOnly(['enrollmentId', 'updatedAt'])
+        && documentId(request.resource.data.enrollmentId) && request.resource.data.updatedAt == request.time
+        && hasRosterRole() && matchingSeatChange(activityId, -1);
+    }
+
+    match /rosterInvitations/{code} {
+      allow create: if validInvitationCode(code) && canEnroll()
+        && request.resource.data.keys().hasOnly(
+          ['activityId', 'participantUid', 'participantDisplayName', 'createdAt', 'expiresAt', 'redeemedAt'])
+        && request.resource.data.participantUid == request.auth.uid
+        && request.resource.data.participantDisplayName == get(userPath(request.auth.uid)).data.displayName
+        && request.resource.data.createdAt == request.time && request.resource.data.redeemedAt == null
+        && liveInvitation(request.resource.data)
+        && request.resource.data.expiresAt <= request.time + duration.value(10, 'm')
+        && documentId(request.resource.data.activityId)
+        && signupOpen(get(activityPath(request.resource.data.activityId)).data);
+      allow get: if validInvitationCode(code) && canReadActivityRoster(resource.data.activityId)
+        && liveInvitation(resource.data)
+        && (resource.data.redeemedAt == null ? invitedParticipantActive(resource.data) :
+            resource.data.redeemedBy == request.auth.uid);
+      allow update: if request.auth != null && hasRosterRole()
+        && validInvitationRedemption(code, resource.data, request.resource.data);
+    }
+
+    match /_rosterAdditions/{activityId} {
+      allow create, update: if request.auth != null && hasRosterRole()
+        && request.resource.data.keys().hasOnly(['code', 'enrollmentId', 'updatedAt'])
+        && validInvitationCode(request.resource.data.code) && documentId(request.resource.data.enrollmentId)
+        && request.resource.data.updatedAt == request.time && matchingSeatChange(activityId, 1);
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

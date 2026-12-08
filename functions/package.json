@@ -1,0 +1,24 @@
+{
+  "name": "asta-privileged-roles",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.js",
+  "engines": {
+    "node": "22"
+  },
+  "scripts": {
+    "test": "node --test test/privilegedRoles.test.js",
+    "test:enrollments": "node --test test/enrollments.test.js",
+    "test:enrollments:emulator": "node --test test/enrollmentsEmulator.test.js",
+    "test:seed": "node --test test/emulatorSeed.test.js",
+    "test:activities": "node --test test/activitySeed.test.js",
+    "seed": "node scripts/seed-emulator.js",
+    "seed:verify": "node scripts/seed-emulator.js --verify",
+    "emulators:seed": "cd .. && firebase emulators:exec --only auth,firestore --project a-sta-sad-dev 'npm --prefix functions run seed -- --project a-sta-sad-dev --bootstrap-uid fb05-admin-01 --hold'"
+  },
+  "dependencies": {
+    "firebase-admin": "14.5.1",
+    "firebase-functions": "7.4.0"
+  }
+}

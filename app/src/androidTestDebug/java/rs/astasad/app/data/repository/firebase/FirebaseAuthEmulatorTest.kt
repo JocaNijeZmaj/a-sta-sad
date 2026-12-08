@@ -16,7 +16,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -48,7 +47,7 @@ class FirebaseAuthEmulatorTest {
     @Test
     fun signInSessionSignOutAndPasswordResetUseTheLocalEmulator() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("fb06AuthEmulator") == "true")
-        assertFalse("Cloud routing must be disabled for this test", BuildConfig.FIREBASE_DEV_CLOUD)
+        assertTrue("Cloud routing must be disabled for this test", !BuildConfig.FIREBASE_CLOUD)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         assertTrue(context.applicationContext is FirebaseDevApplication)
         val app = FirebaseApp.getInstance()

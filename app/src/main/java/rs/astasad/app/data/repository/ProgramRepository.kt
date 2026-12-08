@@ -8,5 +8,6 @@ interface ProgramRepository {
     suspend fun getProgram(programId: String): Program?
     suspend fun createProgram(schoolId: String, title: String, description: String): Program
     suspend fun updateProgram(programId: String, title: String, description: String)
+    /** Archive the program in place. Existing references can still resolve it by ID. */
     suspend fun deleteProgram(programId: String)
 }

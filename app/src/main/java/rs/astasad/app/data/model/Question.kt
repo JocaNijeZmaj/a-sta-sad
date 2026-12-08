@@ -12,5 +12,6 @@ data class Question(
     val updatedAt: Instant,
     val schoolId: String? = null,
     val tags: List<String> = emptyList(),
-    val acceptedAnswerId: String? = null
+    val acceptedAnswerId: String? = null,
+    val publishedAnswerCount: Int = 0
 )

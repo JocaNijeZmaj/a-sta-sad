@@ -244,10 +244,10 @@ A Kotlin/Jetpack Compose Android app for discovering school and academy activiti
 
 - **Status:** `TODO` | **Area:** Aktivnosti | **Priority:** Kritično | **Estimate:** 6 h
 - **Depends on:** `ACT-03`, `CORE-05`, `ID-07` | **Related workstream:** C3 · Prijave
-- **Goal:** Student Akademije može zauzeti slobodno mesto bez dupliranja.
+- **Goal:** Student Akademije i srednjoškolac mogu zauzeti slobodno mesto bez dupliranja.
 - **Implementation brief:** Apply/enroll dugme, write operacija, Enrollment model, status prijave, broj slobodnih mesta, validacija duple prijave i kapaciteta.
 - **Constraints:** Za pouzdanu zaštitu kapaciteta koristi trusted operaciju/transakciju i pravila; bez toga označi backend blocker, ne tvrdi da je UI proverom rešeno.
-- **Acceptance criteria:** STUDENT može prijavu na otvorenu aktivnost sa mestima; ponovljen klik ne pravi duplikat; druge 3 uloge ne mogu self-enroll; stanje je konzistentno.
+- **Acceptance criteria:** Aktivni `STUDENT` i `HIGHSCHOOL_STUDENT` mogu se prijaviti pre početka objavljene aktivnosti sa slobodnim mestima. Ponovljena prijava ne duplira rezervaciju. Admin i profesor ne mogu prijaviti sebe.
 
 ### FOR-04 — Odgovaranje studenata i profesora
 
@@ -282,10 +282,10 @@ A Kotlin/Jetpack Compose Android app for discovering school and academy activiti
 
 - **Status:** `TODO` | **Area:** Aktivnosti | **Priority:** Visok | **Estimate:** 4 h
 - **Depends on:** `ACT-06` | **Related workstream:** C3 · Prijave
-- **Goal:** Student uređuje samo svoju prijavu kroz njen životni ciklus.
-- **Implementation brief:** Prikaz Mojih prijava; cancel uz obavezan razlog; mark completed uz komentar; prikaz statusa, termini i istorija.
+- **Goal:** Student Akademije ili srednjoškolac uređuje samo svoju prijavu kroz njen životni ciklus.
+- **Implementation brief:** Prikaz Mojih prijava; cancel uz obavezan razlog; mark completed uz opcioni komentar; prikaz statusa, termini i istorija.
 - **Constraints:** Validirati dozvoljene prelaze statusa i ne dozvoliti completion pre kraja aktivnosti.
-- **Acceptance criteria:** Student otkazuje samo svoju prijavu i unosi razlog; može potvrditi završetak uz komentar samo kad je aktivnost održana; ostale uloge ne mogu menjati tuđe studentske prijave.
+- **Acceptance criteria:** Aktivni student ili srednjoškolac otkazuje samo svoju prijavu uz razlog. Završetak može potvrditi uz opcioni komentar od kraja objavljene aktivnosti. Upravljanje tuđim prijavama pripada ACT-08.
 
 ### ACT-08 — Profesor/admin upravlja učesnicima
 
@@ -295,6 +295,14 @@ A Kotlin/Jetpack Compose Android app for discovering school and academy activiti
 - **Implementation brief:** Lista prijavljenih, add/remove student, prikaz statusa i napomene, provere school scope i kapaciteta, admin globalno.
 - **Constraints:** Ne prikazivati listu ličnih podataka učesnika drugim ulogama.
 - **Acceptance criteria:** Profesor upravlja samo za svoju školu, admin za sve; student ne može menjati druge; nema duplih prijava.
+
+### PH4-01 — Dodavanje, izmena i uklanjanje termina aktivnosti
+
+- **Depends on:** `ACT-05`, `FB-12`, `FB-13` | **Deadline:** 2026-12-08
+- **Goal:** Admin uređuje termine bilo koje aktivnosti, a profesor samo aktivnosti svoje škole.
+- **Implementation brief:** Termini imaju stabilne ID-jeve. Detalji prikazuju svaki termin. Postojeća aktivnost sa jednim vremenskim intervalom radi bez migracije. Prvi početak i poslednji kraj određuju granice aktivnosti.
+- **Constraints:** Bar jedan termin po aktivnosti, najviše 24. Preklapanje termina se odbija. Kapacitet i prijave važe za celu aktivnost.
+- **Acceptance criteria:** Admin i ovlašćeni profesor dodaju, menjaju i uz potvrdu uklanjaju termine. Student i srednjoškolac čitaju termine objavljenih aktivnosti. Izmena termina čuva postojeće prijave i broj rezervisanih mesta. [Firestore ugovor i lokalna provera](FIRESTORE_SCHEMA.md#ph4-01-activity-time-slots)
 
 ### FOR-05 — Glasanje za korisne odgovore
 
@@ -493,7 +501,7 @@ These refine the parent tasks above. Use the **Firebase dependencies** and **ext
 - **Status:** `TODO` | **Area:** Server-side logika | **Priority:** Visok | **Estimate:** 6 h
 - **Firebase dependencies:** `FB-03`, `FB-04`, `FB-07` | **External prerequisite:** None
 - **Refines Jira tasks:** `ACT-06`, `ACT-07`, `ACT-08` | **Related workstream:** Upisi na aktivnosti
-- **Implementation brief:** Implementiraj server-side callable functions za prijavu, otkazivanje i potvrdu učešća uz atomsku transakciju. Proveri STUDENT ulogu, status aktivnosti, slobodan kapacitet, školski scope za professors/admin. Koristi determinističke ključeve ili indeks uniqueness i testiraj konkurentne pozive. Za funkcije na cloud-u zahtevati odluku o Blaze/budžetu.
+- **Implementation brief:** Implementiraj server-side callable functions za prijavu, otkazivanje i potvrdu učešća uz atomsku transakciju. Za samostalnu prijavu proveri aktivni `STUDENT` ili `HIGHSCHOOL_STUDENT`, status i vreme aktivnosti i slobodan kapacitet. Upravljanje učesnicima i školski scope pripadaju ACT-08. Koristi determinističke ključeve ili indeks uniqueness i testiraj konkurentne pozive. Za funkcije na cloud-u zahtevati odluku o Blaze/budžetu.
 - **Acceptance criteria:** Nema duplih aktivnih prijava; kapacitet ne može preći limit ni pri istovremenim zahtevima; autorizacija stvarna.
 - **Plan/deployment note:** Blaze za deploy
 
