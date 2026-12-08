@@ -7,6 +7,7 @@ import {
   setDoc, Timestamp, updateDoc, where, writeBatch,
 } from 'firebase/firestore';
 
+const scoped = process.env.SPARK_CLOUD_ENROLLMENT_RULES === '1';
 const projectId = 'demo-asta-sad-fb09';
 const roles = {
   admin: 'ADMIN',
@@ -27,7 +28,8 @@ const user = (uid, role, fields = {}) => ({
 test('FB-09 client permissions on a fresh, isolated Firestore emulator', async (suite) => {
   assert.equal(process.env.GCLOUD_PROJECT, projectId, 'Start this suite with the dedicated demo project.');
   assert.equal(process.env.FIRESTORE_EMULATOR_HOST, '127.0.0.1:8080');
-  const rules = await readFile(new URL('../../../firestore.rules', import.meta.url), 'utf8');
+  const path = scoped ? '../../../firebase/spark-enrollment/firestore.rules' : '../../../firestore.rules';
+  const rules = await readFile(new URL(path, import.meta.url), 'utf8');
   const env = await initializeTestEnvironment({ projectId, firestore: { host: '127.0.0.1', port: 8080, rules } });
   suite.after(() => env.cleanup());
   const client = (uid, claims) => env.authenticatedContext(uid, claims).firestore();
@@ -110,7 +112,7 @@ test('FB-09 client permissions on a fresh, isolated Firestore emulator', async (
 
   await suite.test('unauthenticated, missing, banned and malformed callers cannot access protected data', async () => {
     assert.equal((await assertSucceeds(get(banned, 'users/banned'))).get('status'), 'BANNED');
-    await assertFails(get(missing, 'users/missing'));
+    assert.equal((await assertSucceeds(get(missing, 'users/missing'))).exists(), false);
     for (const db of [anonymous, missing, banned, ...malformed.map(([uid]) => client(uid))]) {
       await assertFails(list(db, 'users'));
       await assertFails(get(db, 'users/student'));
@@ -125,7 +127,12 @@ test('FB-09 client permissions on a fresh, isolated Firestore emulator', async (
     for (const uid of Object.keys(roles)) {
       const db = client(uid);
       const own = doc(db, 'users', uid);
-      await assertSucceeds(updateDoc(own, update({ displayName: 'New display name', phone: '+000000000' })));
+      const updateOwn = updateDoc(own, update({ displayName: 'New display name', phone: '+000000000' }));
+      if (scoped) {
+        await assertFails(updateOwn);
+        continue;
+      }
+      await assertSucceeds(updateOwn);
       assert.equal((await assertSucceeds(getDocFromServer(own))).get('phone'), '+000000000');
       await assertSucceeds(updateDoc(own, update({ phone: null })));
     }

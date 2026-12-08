@@ -390,3 +390,289 @@ firebase deploy --only firestore:rules --project a-sta-sad-dev --config firebase
 ```
 
 Restore Ruleset `6d492340-39c0-4915-b040-a3a798054270` to roll back explicit schedule writes while retaining SPARK-08 permissions. Schedules already committed on the parent remain readable. Their eligibility bounds and current enrollment records remain in place. The private checks can remain stored and are denied by the older Rules.
+
+## SPARK-10 · Reference-safe catalog archival
+
+### Existing deletion paths
+
+| Entity | Previous operation and permissions | Incoming references and new behavior |
+| --- | --- | --- |
+| School | The local `deleteCatalogEntry` callable required an enabled Auth account and an active Admin profile. It hard-deleted an existing unreferenced school. | The callable checked `schoolId` on users, programs, activities, and questions. Android now archives the same school document, retaining the links and historical name. |
+| Program | The same callable hard-deleted an existing unreferenced program for an active Admin. | It checked `users.programId`. Android archives the program, retaining its original school link and historical details. |
+| Activity | Admin or assigned-school professor soft-removal already sets terminal `REMOVED`. | The document, schedule, and enrollment rows remain. Signup and completion are denied for removed activities. An existing active enrollment can still be cancelled, and the existing roster policy continues to apply. |
+| Term | Removal is an existing revision-checked schedule edit by an authorized manager and requires at least one remaining term. | No term-level enrollments exist. Activity capacity and attendance records remain activity-wide. |
+
+### Security and consistency
+
+Firestore Rules can inspect known document paths in a transaction but cannot run the callable's reverse-reference queries. Android does not attempt to infer whether a physical delete is safe. Terminal archival writes only `archivedAt`, `archivedFromUpdatedAt`, and `updatedAt`. Rules require server timestamps and the exact previous revision. Hard-delete and unarchive requests are denied. The local regression callable also refuses to hard-delete archived rows.
+
+The repository captures a server revision at the start of the operation, rechecks the current administrator and target in a Firestore transaction, and keeps the expected revision fixed across automatic contention retries. A repeated request for an already archived row is a no-op. If the result is uncertain, Android checks the exact stored archive receipt from the server. It does not automatically send a new archive request.
+
+Historical reads continue to resolve schools and programs by ID for the existing active roles. Android's active lists skip archived rows and hide programs under archived schools. Legacy rows are naturally active because they omit both archive fields. Lists walk ordered 25-document pages so archived rows do not consume the returned active page. This can read additional rows when many entries have been archived. No backfill is required. The existing local program index on `schoolId ASC, title ASC` is also included in the scoped cloud configuration for the program list.
+
+New activities, programs, and questions verify the school's proposed post-write state with `getAfter()`. A simultaneous archive and new reference in the same batch is denied. A reference that commits first remains valid. Existing activities retain their scheduled terms, published status, and normal enrollment rules. The remaining local account callable rejects a new assignment to an archived school inside its transaction while allowing existing assignments to resolve. Client profile assignment writes remain denied. [Firestore cross-document Rules](https://firebase.google.com/docs/firestore/security/rules-conditions#access_other_documents)
+
+### Verification commands
+
+```sh
+npm exec --yes --package=node@22 --package=firebase-tools -- firebase emulators:exec --only firestore --project demo-asta-sad-spark10 "npm --prefix functions/test/rules run test:catalog-archive"
+SPARK_CLOUD_ENROLLMENT_RULES=1 npm exec --yes --package=node@22 --package=firebase-tools -- firebase emulators:exec --only firestore --project demo-asta-sad-spark10 "npm --prefix functions/test/rules run test:catalog-archive"
+./gradlew :app:assembleDebug :app:assembleRelease :app:testDebugUnitTest :app:lintDebug :app:assembleDebugAndroidTest
+```
+
+From the admin dashboard, open **Arhiviranje kataloga**. Choose a school or open its programs. Confirm the archive in the dialog. The active list refreshes after the operation. A stale or uncertain result asks the admin to reload before another request. The dialog uses the existing dashboard route and closes if the session loses Admin access. Admin account management and provisioning remain the production migration gap. The old hard-delete callable stays emulator-only for regression.
+
+### Verification
+
+- 99 full local and 77 scoped Firestore Rules checks passed. Coverage included archive authorization, protected fields and revisions, duplicate operations, new-reference races, historical enrollment and forum reads, and concurrent scheduling, signup, and roster removal.
+- Scoped enrollment verification now checks that active participants can read historical school records while archive writes remain Admin-only. The existing forum concurrency test now checks durable answers and counts before explicitly retrying a missing stable ID when an emulator attempt returns an unconfirmed result. Forum production code and Rules were unchanged by that test adjustment.
+- Debug, release, and test APKs assembled. All 131 JVM tests passed, including exact archive receipt validation. Debug lint reported zero errors and 24 warnings. A dropped network response was not injected over the wire.
+- The catalog instrumentation passed using only Auth and Firestore. Backend verification passed 31 unit checks, 11 enrollment and forum callable checks, and 15 privileged-account callable checks.
+- All 24 Android instrumentation tests passed on API 37. The new dashboard test verified cancelling confirmation, archiving a program and school, refreshing the active list, and closing the dialog on loss of Admin access.
+
+### Cloud release and rollback
+
+Ruleset `6508af46-34bb-468f-96b4-0fa24186f489` was published on 2026-12-07 at 22:26 UTC to verified project `a-sta-sad-dev` (project number `1055832708339`). The live source matched the tested scoped Rules byte for byte, billing remained disabled, all eight previous indexes stayed ready, and all six existing forum queries returned HTTP 200. Anonymous school and program lists returned HTTP 403. The scoped cloud policy adds catalog reads and archive updates. Ordinary catalog creation and edits remain in the full local ruleset.
+
+The rollout also added the existing local `programs(schoolId ASC, title ASC)` index. The preflight cloud query for programs by school confirmed that the index was missing. Firebase finished building it. All nine indexes were `READY`, and both read-only catalog queries returned HTTP 200.
+
+```sh
+firebase deploy --only firestore:rules,firestore:indexes --project a-sta-sad-dev --config firebase/spark-enrollment/firebase.json --non-interactive
+```
+
+For rollback, restore Ruleset `8615e2ed-d927-4c41-a518-fb5083c6674d` and leave the additive program index in place. Archived documents and all references remain stored. The previous scoped Rules remove client access to the catalog again. Reverting Rules does not unarchive data.
+
+### Changed files
+
+- Android catalog data and contracts: `School.kt`, `Program.kt`, `SchoolRepository.kt`, `ProgramRepository.kt`, `CatalogFailure.kt`, `CatalogDocuments.kt`, `FirestoreCatalog.kt`, `FirebaseSchoolRepository.kt`, `FirebaseProgramRepository.kt`, and removed `CatalogDeleteCallable.kt`.
+- Android UI and wiring: `CatalogArchiveDialog.kt`, `CatalogArchiveViewModel.kt`, `AdminDashboardScreen.kt`, `ActivityCreateViewModel.kt`, `AstaNavHost.kt`, `MainActivity.kt`, and `strings.xml`.
+- Android tests: `CatalogDocumentsTest.kt`, `FirebaseCatalogEmulatorTest.kt`, and `RoleNavigationTest.kt`.
+- Firebase and backend: `firestore.rules`, `firebase/spark-enrollment/firestore.rules`, `firebase/spark-enrollment/firestore.indexes.json`, `functions/src/privilegedAccounts.js`, `functions/test/privilegedRoles.test.js`, and `functions/test/rules/{catalogArchive.test.js,answerWrites.test.js,enrollmentWrites.test.js,package.json}`.
+- Documentation: `docs/FIRESTORE_SCHEMA.md` and `docs/SPARK_MIGRATION.md`.
+
+## SPARK-11 · Spark-compatible application account management
+
+### Operation audit
+
+| Operation | Earlier implementation | Spark implementation |
+| --- | --- | --- |
+| Create an Auth identity | Admin callable created a disabled account, provisioned its profile, then enabled Auth and offered a password reset. | The recipient signs up with their own email and password or signs into an existing Auth account. The administrator creates only a Firestore invitation. |
+| Initial role and school | Callable validated the Admin and school and created `users/{uid}`. | A verified recipient redeems a trusted Admin invitation in a Firestore transaction. Rules initialize the exact invited role and school. |
+| User lists and details | Firestore pagination plus a callable to read Auth and lifecycle status. | Admin-only Firestore reads keep document-ID pagination and the existing search and filters. App status is shown separately from unknown Auth account state. |
+| Edit profile, role and school | Callable checked the exact revision, Admin role, school and program. | A Firestore transaction and Rules enforce the same revision and assignment boundaries for permitted fields on another user. |
+| Ban or reactivate | Callable changed the profile status. | Firestore changes `ACTIVE` or `BANNED`, triggering the existing live session and navigation guard. |
+| Permanent deactivation | Callable persisted the restriction and then disabled the Auth account. | Firestore records a terminal app deactivation and `BANNED` status, preserves the UID and history, and denies further protected access. The Auth account may still sign in. |
+| Disable someone else's Auth account, revoke their sessions, or list Auth accounts | Privileged Auth API. | Outside the client workflow. Firestore cannot do these operations. [Firebase Admin session management](https://firebase.google.com/docs/auth/admin/manage-sessions) |
+
+### Invitation and administration
+
+1. As an active Admin, open **Upravljaj korisnicima → Kreiraj pozivnicu**. Select a role, the email address, and an active school when required. A 256-bit random code and its expiration are displayed as pending. Share the code privately with the recipient. The code is shown after issue and may be copied. A new invitation can be issued if the code is lost or expires.
+2. With no session, select **Imam pozivnicu** to sign up. Existing accounts can sign in normally or request a password reset. An authenticated account with no profile sees the restricted invitation page. The user sends the Firebase verification email, opens it, and returns to activate the code. Android reloads the Auth user and forces an ID-token refresh before the transaction.
+3. Firestore checks the exact code, a signed `email_verified == true` claim and matching case-normalized email, the invitation expiration using server time, the issuer's active Admin profile, and the assigned school's current state. The exact canonical UID gets one profile. The same transaction records consumption with the verified UID and server time. An existing profile cannot be replaced through this path. Invitation documents cannot be listed by a prospective recipient. The profile listener opens the assigned role's dashboard after the server confirms the profile.
+
+A manager write pairs one target profile and a shared private `_accountAdmin/writes` revision witness. Rules require an active Admin changing another user, protect identity and creation fields, require the exact profile and witness revisions, and forbid reactivation of terminal app deactivation. The common witness serializes privileged writes, including cross-admin bans or demotions. This protects the last active Admin Firestore profile. It cannot guarantee that an Admin still controls their Auth credentials or prevent the holder from using Auth's own account lifecycle operations. An invitation's role and school are immutable. Archived schools are rejected for new assignments. Existing historical relationships remain valid, and old local lifecycle tombstones remain protected.
+
+The live project has email/password enabled, a single account per email, client signup enabled, client self-deletion enabled, and a configured verification template. Those settings were inspected read-only. Public Auth signup can exist without a profile, but such an identity cannot open protected app routes or read protected Firestore data. Auth verification availability, quotas, and email delivery remain Firebase Auth concerns. No Auth-level disable or token-revocation status is inferred in the app. [Firebase Authentication users](https://firebase.google.com/docs/auth/users) · [Android FirebaseUser](https://firebase.google.com/docs/reference/android/com/google/firebase/auth/FirebaseUser)
+
+### First cloud administrator
+
+This is an operator-only procedure for a separately authorized setup window. No real Auth user or Firestore user profile was created or changed during SPARK-11.
+
+1. In the Firebase Console, select `a-sta-sad-dev` and verify project number `1055832708339`, Spark billing-disabled status, and the default Firestore database. Confirm whether an active Admin profile already exists. If one does, use that account and the invitation workflow.
+2. If none exists, designate a single trusted operator with existing project access. Coordinate the bootstrap so another operator is not provisioning a first account simultaneously. The operator selects a known, enabled Firebase Auth identity with a verified email. If it does not exist, in an authorized setup window the operator can create the intended identity in the Auth Console with a temporary password. The owner requests a password reset from **Imam pozivnicu**, sets their own password and signs in. On the restricted profile page they can request and open the email verification link before the operator confirms the Auth UID. No application data becomes accessible at that step.
+3. In the Firestore Console, check the exact `users/{authUid}` path. If it already contains a profile, stop and reconcile it through an authorized operator review. Create the document for the selected UID with `displayName` and `email` as strings, the verified email, `role = ADMIN`, `status = ACTIVE`, and `createdAt` and `updatedAt` as timestamp fields set to the same current UTC time. Omit optional assignments and invitation or management fields. Never place credentials in the document or app.
+4. Have the selected person sign in and verify the Admin dashboard. Document the bootstrap UID and timestamp in the project's private operator record. Invite and verify a second administrator to provide a recovery path. The public client has no bootstrap permission.
+
+### Local verification commands
+
+```sh
+npm exec --yes --package=node@22 --package=firebase-tools -- firebase emulators:exec --only auth,firestore --project demo-asta-sad-spark11 "npm --prefix functions/test/rules run test:account-invitations"
+SPARK_CLOUD_ENROLLMENT_RULES=1 npm exec --yes --package=node@22 --package=firebase-tools -- firebase emulators:exec --only auth,firestore --project demo-asta-sad-spark11 "npm --prefix functions/test/rules run test:account-invitations"
+./gradlew :app:assembleDebug :app:assembleRelease :app:testDebugUnitTest :app:lintDebug :app:assembleDebugAndroidTest
+```
+
+### Emulator smoke test
+
+1. Start the emulator suite and seed the local Admin using the [emulator seed guide](EMULATOR_SEED.md). Open the debug app and sign in as the seeded Admin.
+2. Create an invitation for a fictional recipient. Save the code privately, sign the Admin out, then register the new recipient via **Imam pozivnicu**. For an existing recipient, sign in with their current Auth account.
+3. Request a verification email. Open the local action link printed by the Auth emulator, return to the app, and activate the invitation. Confirm the assigned dashboard and, for a professor, the assigned school.
+4. Sign in as Admin to ban, reactivate, and permanently deactivate the disposable recipient. On a second emulator, confirm that any live session loses its protected navigation on ban and regains it on reactivation. Confirm that a permanently deactivated recipient can authenticate with Firebase but stays in the restricted screen.
+
+### Runtime dependencies and rollout
+
+The Android account-management path uses Firebase Auth and Firestore. Old Admin, catalog, enrollment and forum callables remain in the local regression suite. The callable exact-email and UID roster methods remain as local baseline methods. The current Android participant flow uses consent codes.
+
+For rollback after profiles have been redeemed, freeze invitation creation, redemption, and guarded Admin mutations in the scoped Rules while retaining the SPARK-11 profile shape, Admin reads and the existing access checks. The previous Ruleset `6508af46-34bb-468f-96b4-0fa24186f489` predates the new optional profile fields and would reject those profiles. Reverting Rules never reverts profile data or lifts an app ban. Keep the existing indexes. Verify any rollback candidate in the emulator before deployment.
+
+A final cloud integration task should compare the scoped cloud policy with the full local MVP policy, explicitly cover outstanding client permissions such as ordinary catalog creation and editing, and test all four roles on a separately authorized cloud smoke-test setup before enabling Android cloud mode.
+
+### Verification on 2026-12-08
+
+| Check | Result |
+| --- | --- |
+| Auth and Firestore Rules emulators | PASS. 105 checks across 14 full local suites and 83 across 12 suites against the scoped cloud candidate. The invitation suite used actual signups, OOB email verification, refreshed ID tokens, and an existing-account login. It covered invited roles, replay and expiry, malformed or mismatched claims, and protected reads. Concurrent role edits accepted one exact revision. Concurrent mutual Admin bans committed one change and preserved an active Admin. |
+| Android builds, JVM tests and lint | PASS. Debug, release and instrumentation APK builds, 132 JVM tests, and `lintDebug` with zero errors and 24 warnings. Release artifact inspection found no debug emulator endpoints or private-key payloads. |
+| Android API 37 instrumentation | PASS. All 25 tests passed. The invitation workflow also passed in a separate run with Auth and Firestore only. The seeded regression verified 40 Auth sign-ins and profiles and 84 fixture documents. |
+| Backend regression | PASS. 31 Node unit checks, 11 callable workflow emulator checks and 15 privileged-account emulator checks. |
+| Cloud Auth delivery and interactive four-role smoke test | BLOCKED for this run. These require a separately authorized real-account test. No cloud credentials, user records or data were changed. |
+
+The scoped roster suite had two initial expectation failures. It previously assumed that scoped Admins could not inspect user profiles. The updated suite verifies the required Admin read and search permissions and retains all professor and student profile denials. Both Rules variants passed the rerun.
+
+### Cloud deployment
+
+Ruleset `f7d0e793-c39b-4801-801c-dd2d88370c55` was published on 2026-12-08 at 11:26 UTC to `a-sta-sad-dev` (project number `1055832708339`). The downloaded live source matched the tested scoped file byte for byte. Anonymous list requests for `users`, `accountInvitations` and `_accountAdmin` all returned HTTP 403. Billing remains disabled and all nine existing indexes are `READY`. The Firebase compiler reported one non-blocking unused-parameter warning. The release only published Rules. Android cloud mode remains disabled.
+
+```sh
+firebase deploy --only firestore:rules --project a-sta-sad-dev --config firebase/spark-enrollment/firebase.json --non-interactive
+```
+
+## SPARK-12 · Firebase Spark cloud APK
+
+### Build and install
+
+The cloud APK is `app/build/outputs/apk/cloudDebug/app-cloudDebug.apk`. It has application ID `rs.astasad.app` and targets the registered Android app `1:1055832708339:android:e80fdf444c7218b8099386` in `a-sta-sad-dev`. The build validates the local config's project, project number, App ID, package and API-key presence. Both Android variants use the same package. The named cloud Firebase app isolates its persisted Auth session and Firestore cache from the emulator Firebase app. Switch variants using a debug key that matches the installed APK or uninstall the installed variant first if signatures differ. Uninstalling clears local app state.
+
+1. From **Project settings → Your apps** in Firebase Console, download the Android client configuration for the app above. Put the file at `app/src/cloudDebug/google-services.json`. This file is ignored by Git. If the verified config is already present under `app/src/debug/`, the same Android client config can be copied to `src/cloudDebug/`.
+2. Use Android Studio's JDK and the Android SDK already specified by the project. Enable USB debugging and connect a device.
+
+```sh
+./gradlew :app:assembleCloudDebug
+adb install -r app/build/outputs/apk/cloudDebug/app-cloudDebug.apk
+adb shell am start -n rs.astasad.app/.MainActivity
+```
+
+Use `./gradlew :app:assembleDebug` for local development with the existing emulator setup. The cloud APK uses Firebase's HTTPS endpoints. The emulator Application class, cleartext network policy and local network permission are scoped to the emulator build. Both APKs use Firebase Auth and Firestore SDKs directly. The Android callable adapter was removed. The Node Functions code remains for emulator regression. The existing `release` build keeps its Firebase-disabled behavior. Use `cloudDebug` for this delivery.
+
+### Four-role verification matrix
+
+The permissions below describe the implemented Android operations checked against the scoped cloud candidate. They are subject to the live Firestore profile and status. Integration evidence is recorded separately.
+
+| Workflow | Admin | Professor | Student | High-school student |
+| --- | --- | --- | --- | --- |
+| Sign in, sign out, recover password, redeem verified invitation | Own account | Own account | Own account | Own account |
+| List and manage application accounts, issue invitations | Other users, all four roles | Denied | Denied | Denied |
+| School and program list and historical lookup | Read | Read | Read | Read |
+| School and program creation, editing and archival | Manage | Denied | Denied | Denied |
+| Published activities and search | Read | Read | Read | Read |
+| Activity create, edit, cancel, remove and non-published management lists | All schools | Own school | Denied | Denied |
+| Activity terms and capacity changes | All schools | Own school | Denied | Denied |
+| Own enrollment, cancellation and completion | Denied | Denied | Own enrollment | Own enrollment |
+| Roster list, add with consent code and remove | All schools | Own school | Can issue own code | Can issue own code |
+| Published forum questions and answers | Read | Read | Read | Read |
+| Post a question | Denied | Denied | Denied | Allowed |
+| Edit or remove a question | No Android workflow | No Android workflow | No Android workflow | No Android workflow |
+| Publish, edit or remove an answer | Denied | Publish and manage own answer | Publish and manage own answer | Denied |
+| Historical records | Manage status-scoped activities and view rosters | Own-school activity history and roster | Own enrollment history and permitted activity details | Own enrollment history and permitted activity details |
+
+The scoped Rules intentionally omit the full local self-profile update permission since Android has no client workflow for it. Question edit, removal, accepted-answer changes, voting and reporting have no implemented Android workflow in this scope. Hidden question content and unpublished activity details remain protected. Own enrollment history stays readable even when cancelled or removed activity details are restricted. Active searches skip archived catalog entries, while permitted historical lookups resolve their IDs. Forum and activity text search still operate on loaded pages.
+
+The eight added composite indexes cover activity status and optional school/type equality filters with ascending or descending `startsAt`. This includes published feed pages and the status-filtered manager list. Firestore's implicit document-ID ordering matches the Android cursor direction. The existing two enrollment, six forum and one program indexes are retained.
+
+### First Admin and authorized smoke test
+
+Follow the [first-administrator procedure](#first-cloud-administrator) above. A read-only aggregate found **zero** active Admin profiles in `a-sta-sad-dev` at audit time. Bootstrap therefore requires a separately authorized operator action for one verified, deliberately selected Auth UID. The public app has no first-user elevation path. The project's enabled email/password provider, signup and verification template were confirmed read-only. Delivery to real inboxes requires the account test below.
+
+With authorization, use four dedicated inboxes and clearly labeled smoke-test records. Preserve existing cloud records and keep the test fixtures isolated by using a new school and activities created for the test. Avoid reusing passwords across accounts.
+
+1. With local emulators stopped, bootstrap the designated Admin if still needed. Install the cloud APK on two devices and sign in as Admin on the first. Create and edit a test school and program. Create a professor invitation bound to the test school, a university-student invitation, and a high-school student invitation.
+2. Register invitees on the second device, request real verification emails, follow the links and redeem each code. Verify the role dashboards. Try an incorrect code and an unverified redemption on the dedicated test accounts.
+3. Create a future activity and a separate completed-time activity fixture under the test school using an authorized test setup. On the first activity, edit terms and capacity. With the professor verify roster reads, consent-code addition and removal, and denial for a separate school. Verify feed queries and detail reads on both devices without developer services.
+4. With the student and high-school accounts, enroll and cancel the test enrollments, verify the seat count from the organizer device and complete an eligible past participation. Publish a question as the high-school account, then publish, edit, and remove answers as the student and professor.
+5. Ban the test student while they are signed in on the second device. Verify protected access is lost and restored on reactivation. Archive the test catalog and activities where appropriate, and verify that authorized history remains. Record account and fixture IDs privately.
+
+### Local checks
+
+```sh
+./gradlew :app:assembleCloudDebug :app:assembleDebug :app:assembleRelease :app:testDebugUnitTest :app:lintDebug :app:lintCloudDebug :app:assembleDebugAndroidTest
+SPARK_CLOUD_ENROLLMENT_RULES=1 firebase emulators:exec --only firestore --project demo-asta-sad-fb12 "npm --prefix functions/test/rules run test:activities"
+SPARK_CLOUD_ENROLLMENT_RULES=1 firebase emulators:exec --only firestore --project demo-asta-sad-fb09 "npm --prefix functions/test/rules test"
+SPARK_CLOUD_ENROLLMENT_RULES=1 firebase emulators:exec --only auth,firestore --project demo-asta-sad-spark11 "npm --prefix functions/test/rules run test:account-invitations"
+```
+
+To test the debug APK with the exact cloud Rules, copy the scoped Rules, indexes, and config into a temporary directory and add the Auth and Firestore emulator port settings from the root `firebase.json` to the temporary config. Start it with `firebase emulators:start --config <temporary-config> --only auth,firestore --project a-sta-sad-dev`, then run the [local seed command](EMULATOR_SEED.md). Install the ordinary debug variant and test the four seeded roles. Use the local emulator documentation for the generated password.
+
+### Rollback
+
+The previous live Ruleset is `f7d0e793-c39b-4801-801c-dd2d88370c55`. Its account-profile shape remains compatible with SPARK-12 records. Restore the previous verified scoped source if rollback is needed. Retain the additive indexes, all profiles and all business records. A Rules rollback removes the added cloud feature permissions and does not reverse committed writes. Distribute the emulator debug APK if the team needs to continue local testing during rollback.
+
+### SPARK-12 verification and deployment
+
+- **PASS** · Android cloud/debug/release APK assembly, 132 JVM tests and both lint targets. Lint reported zero errors, with 19 cloud warnings and 24 emulator-debug warnings. The cloud build rejected missing client config with setup instructions. The APK is debug-signed, has package `rs.astasad.app`, and contains neither emulator routing nor an Android callable adapter. Its SHA-256 is `426c5ab21df3d5582c9ebbf717d9e0df7858b3f04a67a7152da3404f14659c27`.
+- **PASS** · 105 Firestore Rules checks across 14 full local suites, plus 105 checks across the same 14 suites using the exact cloud candidate. The emulator enrollment suite now verifies that permitted Admin/professor capacity changes cannot set reservation counters or bypass enrollment limits.
+- **PASS** · Android instrumentation with only Auth and Firestore running and the exact cloud Rules loaded. The runner reported `OK (28 tests)`, including one configuration-specific test skipped by design because it uses an APK built without Firebase config. The live emulator cases verified all four role dashboards, activity and catalog CRUD, consent-code roster operations, enrollment, forum and invitation flows. The configured seed run verified 40 Auth sign-ins and matching profiles, plus 84 fixture documents.
+- **PASS** · Cloud APK installed and reached the sign-in screen on API 37 with Firebase emulators stopped. The live Auth configuration endpoint returned HTTP 200 for the APK's Android app configuration. Cloud account sign-in and email delivery require the separately authorized smoke test.
+- **PASS** · Only Firestore Rules and the eight additive activity indexes were deployed. Ruleset `3392731d-8c99-432d-b029-e37d35ae89f6` was released on 2026-12-08 at 12:05 UTC. The downloaded live source matches the tested candidate byte for byte. All 17 indexes are `READY` and the eight Android activity query shapes returned HTTP 200 in read-only cloud probes. Six existing forum queries and two catalog queries also returned HTTP 200. Billing remains disabled. Anonymous lists of activities, schools, programs, users and account invitations returned HTTP 403. The compiler reported one existing unused-parameter warning.
+- **PASS** · 31 Node unit checks, 5 seed/activity fixture tests, 11 enrollment/schedule/forum callable regression checks, and 15 privileged callable regression checks. The two seed suites ran in separate fresh emulator sessions.
+- **BLOCKED** · First Admin bootstrap and the four-role cloud smoke test are awaiting explicit authorization and dedicated account details. No real Auth users, application documents, billing or IAM settings were modified. The local test results and cloud configuration checks do not establish real inbox delivery or cloud role navigation.
+
+## SPARK-13 · Controlled cloud bootstrap and demo QA
+
+### Bootstrap boundary
+
+The 2026-12-08 read-only audit verified `a-sta-sad-dev`, project number `1055832708339`, and the default Firestore database in `europe-west3`. Billing is disabled and no billing account is linked. The deployed Ruleset is still `3392731d-8c99-432d-b029-e37d35ae89f6` and all 17 indexes are ready. The active Admin profile count was zero. Email/password signup and the Firebase verification template are enabled.
+
+Use the [first-Admin procedure](#first-cloud-administrator) only after explicit approval. A designated operator with existing console access checks that the active Admin count is still zero, verifies the intended enabled Auth account and its verified email, checks that `users/{authUid}` is absent, and creates just that profile. The operator records the result privately. Public Auth signup establishes an identity. Application privileges come from the canonical Firestore profile. The public profile-create Rule requires an unused invitation issued by a currently active Admin, a matching verified email, and atomic redemption tied to the caller's UID. The bootstrap uses the operator's existing console access while those same client Rules remain active. If the count or UID check changes, stop and reconcile before writing.
+
+### Cloud operations submitted for approval
+
+| Operation | Maximum authorized scope requested |
+| --- | --- |
+| Auth and bootstrap | Four designated test identities and one operator-created `ACTIVE ADMIN` profile for the verified Admin UID. Each inbox owner enters their own credentials and opens their own verification email on their device. |
+| Invitations | Three Admin-issued invitations for Professor, Student and High-school student, followed by verified redemption to create their profiles. |
+| Catalog and activity | Two `[SPARK-13 QA]` schools, one program at the primary school, and one activity at that school. The second school has no programs or activities and serves as the professor's cross-school control. Set capacity to two, with two short future terms and enough lead time for enrollment setup. Edit only the new test records and archive the catalog after acquiring evidence. |
+| User administration | Reassign the test Professor temporarily to the control school, verify scope loss, and restore the original assignment. Change and restore the test Student's role, then ban and reactivate that same Student. |
+| Enrollment and roster | Use the two canonical enrollment records for the single activity. Exercise student-generated consent, organizer redemption and removal, self-enrollment, cancellation, re-enrollment and completion. Finish both completions after the actual final term ends. |
+| Forum | Publish one question as the High-school student and one answer as the Student. Edit and remove the same answer and observe the count. |
+
+Use the label prefix on each shared record so testers can find it in a populated project. Suggested values for the approved fixtures are `[SPARK-13 QA] Škola`, `[SPARK-13 QA] Kontrolna škola`, `[SPARK-13 QA] Smer`, `[SPARK-13 QA] Radionica`, and `[SPARK-13 QA] Šta treba poneti na radionicu?`. Use a fictional city and location label in the schools and activity. Keep the prefix during edits. Capture generated document IDs in the private operator record as each write succeeds.
+
+Keep local emulators stopped for this run. Use two devices or separate Android sessions with the [CloudDebug APK](#build-and-install). Never put passwords, invitation codes, or verification links in the shared evidence. Limit writes to the approved test identities and labeled records. Leave the test Admin and the labeled history intact. Test owners may record timestamps, role, workflow, result, and redacted screenshots in the agreed private location.
+
+### Test sequence and evidence
+
+1. **Admin.** Sign in on device A, confirm the Admin dashboard and the user list, and create the two schools and primary program. Issue the three invitations. Create the activity with capacity two, add the terms, and confirm the published detail loads independently on device B.
+2. **All invitees.** Record each real verification email delivery and successful redemption separately. Confirm the three dashboards. Check an unverified or wrong-code redemption before using the valid code. A configured template, emulator link or sign-in screen does not confirm real delivery.
+3. **Professor and Student.** Check the professor's primary-school management list and roster. As the Student, search for the labeled activity and generate its consent code. As Professor, redeem it and verify the reserved count increases to one. Remove the Student and verify it returns to zero. Temporarily reassign the Professor to the control school and verify management/roster access is lost while the published activity remains readable. Record a separate server permission denial only if an actual request from the test Professor receives it. Restore the primary-school assignment.
+4. **Student and High-school student.** Each enrolls, cancels with a note, and re-enrolls before the first term starts. Observe full capacity at two reservations. Wait until the final term ends, then complete each enrollment and confirm there are still two historical reservations. Check the unauthorized high-school management controls and capture any actual permission denial separately.
+5. **Forum and user management.** Publish the question as the High-school student. Create, edit, and remove its one answer as the Student while the other device verifies the answer count. Change the Student's role and restore it, then ban and reactivate the Student while their session is open. Check dashboard transitions and protected-data access. Archive the test program and schools last and confirm historical references still resolve where permitted.
+
+Bans govern Firestore and app access. Firebase Auth credentials can remain usable. Forum question editing and removal have no Android workflow. The scoped app preserves own enrollment history even when the linked activity's details are no longer readable by that role.
+
+### Teammate setup and evidence status
+
+Use the Console's Android client config for `a-sta-sad-dev` and `rs.astasad.app`. Save it as ignored `app/src/cloudDebug/google-services.json`. On a device with USB debugging enabled, install the supplied APK or rebuild it with the existing project toolchain:
+
+```sh
+./gradlew :app:assembleCloudDebug
+adb install -r app/build/outputs/apk/cloudDebug/app-cloudDebug.apk
+adb shell am start -n rs.astasad.app/.MainActivity
+```
+
+The exact APK path is `app/build/outputs/apk/cloudDebug/app-cloudDebug.apk`. Share the same signed file with both testers. If an existing APK has a different signature, use a clean test device or get the tester's approval before uninstalling the old app and clearing its local state.
+
+| Real cloud check | Status before approval |
+| --- | --- |
+| Project identity, Spark billing disabled, deployed Rules source, and all 17 indexes | PASS |
+| CloudDebug launch with emulator ports closed | PASS, reached the sign-in screen |
+| Signed-out permission denials | PASS, eight protected collections returned HTTP 403 |
+| First Admin bootstrap and Admin workflows | BLOCKED, awaiting approval and the designated account |
+| Professor login, school scope and roster workflow | BLOCKED, awaiting approved invitation and inbox verification |
+| Student login, enrollment and forum answer workflow | BLOCKED, awaiting approved invitation and inbox verification |
+| High-school login, enrollment and question workflow | BLOCKED, awaiting approved invitation and inbox verification |
+| Real email delivery, signed-in data sharing and historical record checks | BLOCKED, awaiting approved test accounts and device interaction |
+
+The build SHA-256 is `426c5ab21df3d5582c9ebbf717d9e0df7858b3f04a67a7152da3404f14659c27`. Cloud, debug and release builds succeeded. All 132 JVM tests passed. Cloud and emulator lint found zero errors, with 19 and 24 warnings respectively. The APK inspection verified the registered Firebase app ID and found no Firebase emulator endpoints, Android callable adapter, or private-key payloads.
+
+The scoped emulator suites passed 49 checks including the new empty-database test. In that test, the first and only verified Auth identity cannot write its own Admin profile or issue itself an invitation. The full local Rules version passed the same bootstrap test as part of its seven-check invitation suite. Android instrumentation used the exact deployed Rules with Auth and Firestore only. The full run recorded 26 passes, one configuration-specific skip and one timeout waiting for the Admin activity-save banner. The timed-out scenario passed twice in isolated UI replays. No product code or deployed Firebase configuration changed in this task.
+
+### Approved first-Admin execution
+
+The designated Firebase Auth account was confirmed enabled and email-verified against the live Auth API. Its profile was absent and the active Admin count was zero. Using existing operator access, Firestore accepted one create-only write for that UID with `role = ADMIN`, `status = ACTIVE`, and paired server timestamps. A fresh read confirmed the profile and exactly one active Admin. No invitation was used for the first Admin. Billing remained disabled. Record the UID privately.
+
+The CloudDebug instance displayed the Admin dashboard with the Firebase emulator ports closed. Through its catalog UI, the Admin created the primary test school, the cross-school control school, and the primary school's program. Independent cloud reads confirmed one document per labeled fixture. The role-specific inbox verification and invitation redemption steps were still pending at this point.
+
+CloudDebug also showed the labeled Admin in the live user list. Through the signed-in app, the Admin published one labeled activity under the primary school and saved a second term. A separate cloud read confirmed one activity with capacity two and two saved terms. The fixture currently has terms on 9 December 2026 at 15:00–15:05 and 15:10–15:15 in Serbia. Refresh the fixture's future schedule if onboarding runs past its enrollment cutoff, and wait until the actual last term ends before testing completion.
+
+### Professor cloud recheck
+
+The live project still returned zero `PROFESSOR` profiles and zero Professor invitations when queried by role. The primary school, control school, program, and the published activity were still present. The connected Android device showed the Admin's invitation creation form, and its installed APK matched the signed CloudDebug artifact byte for byte. Local Firebase ports 8080, 9099 and 5001 were closed. The Professor dashboard, activity and roster access, and cross-school behavior remain blocked until a live Professor profile is identified or its invitation redemption is completed. No fixture or cloud configuration changes were made in this recheck.

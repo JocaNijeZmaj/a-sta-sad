@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { promisify } from 'node:util';
+import { Timestamp } from 'firebase-admin/firestore';
 import { localAdminSdk } from '../src/adminSdk.js';
 import { bootstrapMarkerPath, privilegedAccounts } from '../src/privilegedAccounts.js';
 
@@ -296,6 +297,29 @@ test('FB-07 uses isolated emulators and enforces its privileged write boundary',
     await adminProfile.update({ status: 'ACTIVE' });
     assert.equal((await call('deleteCatalogEntry', target, admin.idToken)).status, 200);
     assert.equal((await school.get()).exists, false);
+  });
+
+  await suite.test('archived schools reject new assignments while existing identity links remain valid', async () => {
+    const archive = db.doc('schools/catalog-archive-assignment');
+    const schoolId = archive.id;
+    await archive.create({ name: 'Historical school' });
+    const assigned = await privilegedAccounts({ auth, db }).createPrivilegedAccount(admin.uid, {
+      ...provisioning('PROFESSOR'), schoolId,
+    });
+    await archive.update({ archivedAt: Timestamp.now(), archivedFromUpdatedAt: Timestamp.now() });
+    const service = privilegedAccounts({ auth, db });
+    await assert.rejects(service.createPrivilegedAccount(admin.uid, {
+      ...provisioning('PROFESSOR'), schoolId,
+    }), { code: 'invalid-argument' });
+    await assert.rejects(service.updateManagedIdentity(admin.uid, {
+      uid: ordinary.uid, schoolId,
+    }), { code: 'invalid-argument' });
+    await service.updateManagedIdentity(admin.uid, { uid: assigned.uid, displayName: 'Istorijski nalog' });
+    assert.equal((await users.doc(assigned.uid).get()).get('schoolId'), schoolId);
+    const archivedProgram = db.doc('programs/catalog-archived');
+    await archivedProgram.create({ schoolId, title: 'Historical program', archivedAt: Timestamp.now() });
+    await expectRejection('deleteCatalogEntry', { collection:'programs', id: archivedProgram.id },
+      admin.idToken, 400, 'FAILED_PRECONDITION');
   });
 
   await suite.test('ID-06 edits, bans, reactivates and deactivates while preserving UID references', async () => {

@@ -2,7 +2,6 @@ package rs.astasad.app.data.repository.firebase
 
 import android.content.Context
 import com.google.firebase.firestore.FieldPath
-import com.google.firebase.firestore.Source
 import kotlinx.coroutines.tasks.await
 import rs.astasad.app.data.model.School
 import rs.astasad.app.data.repository.SchoolDetails
@@ -13,8 +12,7 @@ class FirebaseSchoolRepository(context: Context) : SchoolRepository {
     private val schools get() = catalog.db.collection(SCHOOLS)
 
     override suspend fun listSchools(): List<School> = catalogOperation {
-        schools.orderBy("name").orderBy(FieldPath.documentId()).limit(CATALOG_PAGE_SIZE)
-            .get(Source.SERVER).await().map { decodeSchool(it.id, it.data) }
+        schools.orderBy("name").orderBy(FieldPath.documentId()).listActiveCatalog(::decodeSchool)
     }
 
     override suspend fun getSchool(schoolId: String): School? {
@@ -35,7 +33,7 @@ class FirebaseSchoolRepository(context: Context) : SchoolRepository {
         schools.document(schoolId).updateCatalog(fields)
     }
 
-    override suspend fun deleteSchool(schoolId: String) = catalog.delete(SCHOOLS, schoolId)
+    override suspend fun deleteSchool(schoolId: String) = catalog.archive(SCHOOLS, schoolId)
 
     private fun SchoolDetails.fields(): Map<String, Any?> {
         requireCatalogText(name, city, description)

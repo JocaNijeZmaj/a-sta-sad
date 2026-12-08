@@ -12,6 +12,7 @@ import rs.astasad.app.R
 import rs.astasad.app.data.model.AccountStatus
 import rs.astasad.app.data.model.School
 import rs.astasad.app.data.model.UserRole
+import rs.astasad.app.data.repository.AdminInvitation
 import rs.astasad.app.data.repository.AdminUserAction
 import rs.astasad.app.data.repository.AdminUserFailure
 import rs.astasad.app.data.repository.AdminUserFailure.Reason
@@ -43,10 +44,12 @@ internal data class AdminUserEditorState(
     val error: Int? = null,
     val notice: Int? = null,
     val createdUid: String? = null,
-    val revisionCount: Int = 0
+    val revisionCount: Int = 0,
+    val usesInvitations: Boolean = false,
+    val invitation: AdminInvitation? = null
 ) {
     val canEdit get() = !busy && !loading && !stale && !self &&
-        (creating && createdUid == null || user?.let { !it.deactivated && !it.provisioning } == true)
+        (creating && createdUid == null && invitation == null || user?.let { !it.deactivated && !it.provisioning } == true)
 }
 
 internal class AdminUserEditorViewModel(
@@ -59,7 +62,7 @@ internal class AdminUserEditorViewModel(
     private val uid = initialUid
     private val _state = MutableStateFlow(
         AdminUserEditorState(initialUid == null, self = initialUid == adminUid, loading = initialUid != null,
-            notice = R.string.admin_users_created.takeIf { created })
+            notice = R.string.admin_users_created.takeIf { created }, usesInvitations = repository.usesInvitations)
     )
     val state = _state.asStateFlow()
 
@@ -111,8 +114,13 @@ internal class AdminUserEditorViewModel(
         if (errors.isNotEmpty() || role == null) return
         if (state.creating) {
             runAction {
-                val created = repository.create(email, name, role, schoolId)
-                _state.update { it.copy(createdUid = created) }
+                if (repository.usesInvitations) {
+                    val invitation = repository.invite(email, name, role, schoolId)
+                    _state.update { it.copy(invitation = invitation) }
+                } else {
+                    val created = repository.create(email, name, role, schoolId)
+                    _state.update { it.copy(createdUid = created) }
+                }
             }
         } else {
             val user = state.user ?: return
@@ -129,8 +137,8 @@ internal class AdminUserEditorViewModel(
         if (state.self || state.loading || state.busy || state.stale || user.provisioning) return
         val allowed = when (action) {
             AdminUserAction.BAN -> !user.deactivated && user.profile.status == AccountStatus.ACTIVE
-            AdminUserAction.REACTIVATE -> !user.deactivated && user.profile.status == AccountStatus.BANNED && user.authEnabled
-            AdminUserAction.DEACTIVATE -> !user.deactivated || user.authEnabled
+            AdminUserAction.REACTIVATE -> !user.deactivated && user.profile.status == AccountStatus.BANNED && user.authEnabled != false
+            AdminUserAction.DEACTIVATE -> !user.deactivated || (!state.usesInvitations && user.authEnabled == true)
         }
         if (!allowed) return
         runAction {
@@ -138,7 +146,7 @@ internal class AdminUserEditorViewModel(
             confirmed(user.profile.id, when (action) {
                 AdminUserAction.BAN -> R.string.admin_users_banned_success
                 AdminUserAction.REACTIVATE -> R.string.admin_users_reactivated
-                AdminUserAction.DEACTIVATE -> R.string.admin_users_removed
+                AdminUserAction.DEACTIVATE -> if (repository.usesInvitations) R.string.invitation_app_deactivated else R.string.admin_users_removed
             })
         }
     }
@@ -146,7 +154,7 @@ internal class AdminUserEditorViewModel(
     fun sendOnboarding() {
         val state = _state.value
         val user = state.user ?: return
-        if (!state.canEdit || !user.authEnabled || user.profile.status != AccountStatus.ACTIVE) return
+        if (!state.canEdit || user.authEnabled == false || user.profile.status != AccountStatus.ACTIVE) return
         runAction {
             repository.sendOnboarding(user)
             _state.update { it.copy(notice = R.string.admin_users_invite_sent) }

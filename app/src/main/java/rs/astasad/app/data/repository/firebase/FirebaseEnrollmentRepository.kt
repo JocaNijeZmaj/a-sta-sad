@@ -17,7 +17,6 @@ import java.util.Base64
 import java.security.SecureRandom
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
-import org.json.JSONObject
 import rs.astasad.app.data.model.ActivityStatus
 import rs.astasad.app.data.model.Enrollment
 import rs.astasad.app.data.model.EnrollmentStatus
@@ -255,33 +254,6 @@ internal class FirebaseEnrollmentRepository(
         }
     }
 
-    override suspend fun lookupParticipant(activityId: String, email: String): ParticipantIdentity? {
-        val result = call(session(), "lookupActivityParticipant", activityRequest(activityId).put("email", email))
-        if (result.has("participant") && result.isNull("participant")) return null
-        val participant = result.optJSONObject("participant") ?: throw EnrollmentFailure(Reason.INVALID_DATA)
-        val id = (participant.opt("studentId") as? String)?.takeIf(::validCatalogId)
-            ?: throw EnrollmentFailure(Reason.INVALID_DATA)
-        val name = (participant.opt("displayName") as? String)?.takeIf { it.isNotBlank() }
-            ?: throw EnrollmentFailure(Reason.INVALID_DATA)
-        return ParticipantIdentity(id, name)
-    }
-
-    override suspend fun addParticipant(activityId: String, studentId: String): Enrollment {
-        val session = session()
-        mutate(
-            session, "addActivityParticipant", activityId, EnrollmentStatus.ACTIVE,
-            participantRequest(activityId, studentId), studentId
-        )
-        return try {
-            readParticipant(session, activityId, studentId)?.enrollment?.takeIf { it.status == EnrollmentStatus.ACTIVE }
-                ?: throw EnrollmentFailure(Reason.OUTCOME_UNKNOWN)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            throw EnrollmentFailure(Reason.OUTCOME_UNKNOWN)
-        }
-    }
-
     override suspend fun createRosterInvitation(activityId: String): RosterInvitation {
         if (!validCatalogId(activityId)) throw EnrollmentFailure(Reason.INVALID_INPUT)
         val session = session()
@@ -459,11 +431,6 @@ internal class FirebaseEnrollmentRepository(
         }
     }
 
-    private fun participantRequest(activityId: String, studentId: String): JSONObject {
-        if (!validCatalogId(studentId)) throw EnrollmentFailure(Reason.INVALID_INPUT)
-        return activityRequest(activityId).put("studentId", studentId)
-    }
-
     private suspend fun readOwn(session: Session, activityId: String): Enrollment? {
         if (!validCatalogId(activityId)) throw EnrollmentFailure(Reason.INVALID_INPUT)
         val id = canonicalEnrollmentId(activityId, session.uid)
@@ -506,33 +473,12 @@ internal class FirebaseEnrollmentRepository(
         return (observation as? ProfileObservation.Verified)?.profile ?: throw EnrollmentFailure(Reason.ACCESS)
     }
 
-    private suspend fun mutate(
-        session: Session, function: String, id: String, status: EnrollmentStatus, data: JSONObject, studentId: String = session.uid
-    ) {
-        val result = call(session, function, data, mutating = true)
-        if (result.optString("activityId") != id || result.optString("enrollmentId") != canonicalEnrollmentId(id, studentId) ||
-            result.optString("status") != status.name || result.opt("changed") !is Boolean
-        ) throw EnrollmentFailure(Reason.OUTCOME_UNKNOWN)
-    }
-
-    private fun activityRequest(id: String): JSONObject {
-        if (!validCatalogId(id)) throw EnrollmentFailure(Reason.INVALID_INPUT)
-        return JSONObject().put("activityId", id)
-    }
-
     private fun session(): Session {
         val app = configuredFirebaseApp(applicationContext) ?: throw EnrollmentFailure(Reason.UNAVAILABLE)
         val uid = FirebaseAuth.getInstance(app).currentUser?.uid ?: throw EnrollmentFailure(Reason.ACCESS)
         if (uid != expectedUid) throw EnrollmentFailure(Reason.ACCESS)
         return Session(app, uid)
     }
-
-    private suspend fun call(session: Session, function: String, data: JSONObject, mutating: Boolean = false): JSONObject =
-        try {
-            callLocalFunction(session.app, function, data, expectedUid = session.uid)
-        } catch (failure: LocalCallableFailure) {
-            throw EnrollmentFailure(enrollmentFailureReason(failure.status, failure.details, failure.httpStatus, mutating))
-        }
 
     private data class Session(val app: FirebaseApp, val uid: String)
 
@@ -558,34 +504,6 @@ internal fun enrollmentTransactionFailureReason(code: String): Reason = when (co
     "ABORTED", "FAILED_PRECONDITION" -> Reason.CONFLICT
     else -> Reason.OUTCOME_UNKNOWN
 }
-
-internal fun enrollmentFailureReason(status: String, detail: String?, http: Int, mutation: Boolean): Reason = when (detail) {
-    "ALREADY_ENROLLED" -> Reason.ALREADY_ENROLLED
-    "ACTIVITY_FULL" -> Reason.FULL
-    "INELIGIBLE_PARTICIPANT" -> Reason.INELIGIBLE_PARTICIPANT
-    "ACTIVITY_UNPUBLISHED", "ACTIVITY_STARTED", "ENROLLMENT_CLOSED" -> Reason.CLOSED
-    "ACTIVITY_ONGOING" -> Reason.NOT_ENDED
-    "STALE_ENROLLMENT", "TRANSACTION_CONFLICT" -> Reason.CONFLICT
-    "INVALID_ACTIVITY", "INVALID_ENROLLMENT" -> Reason.INVALID_DATA
-    else -> when (status) {
-        "NO_ORIGIN", "NO_PROJECT", "FAILED_PRECONDITION" -> Reason.UNAVAILABLE
-        "UNAUTHENTICATED", "PERMISSION_DENIED" -> Reason.ACCESS
-        "NOT_FOUND" -> Reason.MISSING
-        "INVALID_ARGUMENT" -> Reason.INVALID_INPUT
-        "ALREADY_EXISTS" -> Reason.ALREADY_ENROLLED
-        "ABORTED" -> Reason.CONFLICT
-        "UNAVAILABLE", "DEADLINE_EXCEEDED", "INTERNAL", "UNKNOWN" ->
-            if (mutation) Reason.OUTCOME_UNKNOWN else Reason.NETWORK
-        else -> when {
-            http == 401 || http == 403 -> Reason.ACCESS
-            http == 404 -> Reason.UNAVAILABLE
-            mutation -> Reason.OUTCOME_UNKNOWN
-            http >= 500 || http == 429 -> Reason.NETWORK
-            else -> Reason.UNEXPECTED
-        }
-    }
-}
-
 
 private suspend fun <T> enrollmentRead(operation: suspend () -> T): T = try {
     operation()

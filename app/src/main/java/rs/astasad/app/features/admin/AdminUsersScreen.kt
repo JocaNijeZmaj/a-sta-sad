@@ -42,6 +42,7 @@ internal fun AdminUsersScreen(
     onStatus: (AccountStatus?) -> Unit,
     onLoad: () -> Unit,
     onCreate: () -> Unit,
+    usesInvitations: Boolean = false,
     onOpen: (String) -> Unit
 ) {
     LazyColumn(
@@ -50,7 +51,7 @@ internal fun AdminUsersScreen(
         verticalArrangement = Arrangement.spacedBy(AstaDimens.textSpacing)
     ) {
         item {
-            AstaButton(stringResource(R.string.add_user_title), onCreate, Modifier.fillMaxWidth())
+            AstaButton(stringResource(if (usesInvitations) R.string.invitation_create else R.string.add_user_title), onCreate, Modifier.fillMaxWidth())
         }
         item {
             AstaTextField(state.search, onSearch, stringResource(R.string.admin_users_search), Modifier.fillMaxWidth())

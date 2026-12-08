@@ -15,7 +15,8 @@ internal fun ProfileSessionScreen(
     state: ProfileState,
     logout: LogoutState,
     onRetry: () -> Unit,
-    onLogout: () -> Unit
+    onLogout: () -> Unit,
+    invitation: (@Composable () -> Unit)? = null
 ) {
     val message = when (state) {
         ProfileState.Loading -> R.string.session_profile_loading
@@ -33,6 +34,9 @@ internal fun ProfileSessionScreen(
         when (state) {
             ProfileState.Loading -> CircularProgressIndicator()
             ProfileState.Banned -> Unit
+            ProfileState.Missing -> if (invitation != null) invitation() else {
+                AstaButton(stringResource(R.string.auth_retry), onRetry, enabled = !logout.isSubmitting)
+            }
             else -> AstaButton(
                 label = stringResource(R.string.auth_retry),
                 onClick = onRetry,

@@ -62,15 +62,36 @@ class CatalogDocumentsTest {
     }
 
     @Test
-    fun firestoreAndCallableErrorsHaveDomainReasons() {
+    fun archivedRowsRetainTheirHistoricalFieldsAndRequireAValidReceipt() {
+        val prior = Timestamp(2, 456)
+        val archived = Timestamp(3, 0)
+        val fields = mapOf("updatedAt" to archived, "archivedAt" to archived, "archivedFromUpdatedAt" to prior)
+        assertEquals(archived.toInstant(), decodeSchool("school-1", school + fields).archivedAt)
+        assertEquals("school-1", decodeProgram("program-1", program + fields).schoolId)
+        assertNull(decodeSchool("school-1", school).archivedAt)
+        assertThrows(CatalogFailure::class.java) { decodeSchool("school-1", school + ("archivedAt" to archived)) }
+        assertThrows(CatalogFailure::class.java) {
+            decodeProgram("program-1", program + fields + ("archivedFromUpdatedAt" to archived))
+        }
+    }
+
+    @Test
+    fun recoveryFromALostAcknowledgementConfirmsOnlyTheAttemptedRevision() {
+        val prior = Timestamp(2, 456)
+        val committed = Timestamp(3, 0)
+        val receipt = mapOf(
+            "archivedFromUpdatedAt" to prior, "archivedAt" to committed, "updatedAt" to committed
+        )
+        assertTrue(catalogArchiveReceiptMatches(receipt, prior))
+        assertFalse(catalogArchiveReceiptMatches(receipt, Timestamp(2, 455)))
+        assertFalse(catalogArchiveReceiptMatches(receipt - "archivedAt", prior))
+        assertFalse(catalogArchiveReceiptMatches(receipt + ("updatedAt" to prior), prior))
+    }
+
+    @Test
+    fun firestoreErrorsHaveDomainReasons() {
         assertEquals(Reason.PERMISSION_DENIED, firestoreFailureReason("PERMISSION_DENIED"))
         assertEquals(Reason.NOT_FOUND, firestoreFailureReason("NOT_FOUND"))
         assertEquals(Reason.UNAVAILABLE, firestoreFailureReason("UNAVAILABLE"))
-        assertEquals(Reason.PERMISSION_DENIED, callableDeleteFailureReason(403, "PERMISSION_DENIED", null))
-        assertEquals(Reason.REFERENCED, callableDeleteFailureReason(400, "FAILED_PRECONDITION", "The catalog entry is still referenced."))
-        assertEquals(Reason.DELETE_UNAVAILABLE, callableDeleteFailureReason(400, "FAILED_PRECONDITION", "Emulator unavailable"))
-        assertEquals(Reason.NOT_FOUND, callableDeleteFailureReason(404, "NOT_FOUND", null))
-        assertEquals(Reason.DELETE_UNAVAILABLE, callableDeleteFailureReason(404, null, null))
-        assertEquals(Reason.UNEXPECTED, callableDeleteFailureReason(200, null, null))
     }
 }

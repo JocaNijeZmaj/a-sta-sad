@@ -8,5 +8,6 @@ data class Program(
     val title: String,
     val description: String,
     val createdAt: Instant,
-    val updatedAt: Instant
+    val updatedAt: Instant,
+    val archivedAt: Instant? = null
 )

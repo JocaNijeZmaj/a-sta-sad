@@ -108,13 +108,28 @@ test('direct answer writes in an isolated Firestore emulator project', async (su
   });
 
   await suite.test('concurrent publication and a same-ID race keep counts correct', async () => {
-    const id = randomUUID();
-    await Promise.all([
-      publish(student, 'student', 'race', id), publish(student, 'student', 'race', id),
-      publish(professor, 'professor', 'race'), publish(student, 'student', 'race'),
-    ]);
+    const submitted = [
+      [student, 'student', randomUUID()],
+      [professor, 'professor', randomUUID()],
+      [student, 'student', randomUUID()],
+    ];
+    const attempts = [...submitted, submitted[0]];
+    const results = await Promise.allSettled(attempts.map(([db, uid, id]) => publish(db, uid, 'race', id)));
+    const committed = new Set((await visible('race')).docs.map(answer => answer.id));
+    assert.ok(committed.size > 0);
+    assert.equal(await count('race'), committed.size);
+    for (const [index, result] of results.entries()) {
+      if (result.status === 'fulfilled') assert.ok(committed.has(attempts[index][2]));
+      else assert.ok(['permission-denied', 'aborted'].includes(result.reason.code));
+    }
+    // A contended attempt can be denied before the emulator exposes a receipt. Check the
+    // committed list before retrying explicitly with the same ID, as for an uncertain outcome.
+    for (const [db, uid, id] of submitted) {
+      if (!committed.has(id)) await assertSucceeds(publish(db, uid, 'race', id));
+    }
     assert.equal(await count('race'), 3);
-    assert.equal((await visible('race')).size, 3);
+    assert.deepEqual(new Set((await visible('race')).docs.map(answer => answer.id)),
+      new Set(submitted.map(([, , id]) => id)));
   });
 
   await suite.test('ineligible callers and hidden or missing parents are denied', async () => {

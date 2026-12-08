@@ -8,6 +8,7 @@ interface SchoolRepository {
     suspend fun getSchool(schoolId: String): School?
     suspend fun createSchool(details: SchoolDetails): School
     suspend fun updateSchool(schoolId: String, details: SchoolDetails)
+    /** Archive the school in place. Existing references can still resolve it by ID. */
     suspend fun deleteSchool(schoolId: String)
 }
 

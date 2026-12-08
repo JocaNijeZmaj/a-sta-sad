@@ -12,7 +12,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import rs.astasad.app.BuildConfig
 import rs.astasad.app.FirebaseDevApplication
 import rs.astasad.app.data.model.Program
 import rs.astasad.app.data.model.School
@@ -28,8 +27,6 @@ class FirebaseCatalogEmulatorTest {
         assumeTrue(arguments.getString("fb10CatalogEmulator") == "true")
         val password = checkNotNull(arguments.getString("fb10SeedPassword")) { "Supply the local FB-05 seed password" }
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        assertTrue(BuildConfig.FIREBASE_FUNCTIONS_EMULATOR_ORIGIN.isNotEmpty())
-        assertEquals("http://10.0.2.2:5001", BuildConfig.FIREBASE_FUNCTIONS_EMULATOR_ORIGIN)
         assertTrue(context.applicationContext is FirebaseDevApplication)
         assertEquals("a-sta-sad-dev", FirebaseApp.getInstance().options.projectId)
 
@@ -88,15 +85,29 @@ class FirebaseCatalogEmulatorTest {
                         assertEquals(school.id, editedProgram.schoolId)
                         assertEquals(program.createdAt, editedProgram.createdAt)
                         assertEquals("Updated", editedProgram.title)
-                        expect(Reason.REFERENCED) { schools.deleteSchool(school.id) }
+                        schools.deleteSchool(school.id)
+                        val archived = checkNotNull(schools.getSchool(school.id))
+                        assertTrue(archived.archivedAt != null)
+                        assertEquals(school.createdAt, archived.createdAt)
+                        assertTrue(schools.listSchools().none { it.id == school.id })
+                        assertTrue(programs.listPrograms(school.id).isEmpty())
+                        assertEquals(editedProgram, programs.getProgram(program.id))
+                        expect(Reason.INVALID_SCHOOL_REFERENCE) {
+                            programs.createProgram(school.id, "Denied", "Archived school")
+                        }
+                        schools.deleteSchool(school.id)
+                        assertEquals(archived, schools.getSchool(school.id))
                     } finally {
                         programs.deleteProgram(program.id)
                     }
-                    assertNull(programs.getProgram(program.id))
+                    val archivedProgram = checkNotNull(programs.getProgram(program.id))
+                    assertTrue(archivedProgram.archivedAt != null)
+                    assertEquals(program.createdAt, archivedProgram.createdAt)
+                    expect(Reason.ARCHIVED) { programs.updateProgram(program.id, "Denied", "Archived program") }
                 } finally {
                     schools.deleteSchool(school.id)
                 }
-                assertNull(schools.getSchool(school.id))
+                assertTrue(schools.getSchool(school.id)?.archivedAt != null)
             }
         } finally {
             auth.signOut()

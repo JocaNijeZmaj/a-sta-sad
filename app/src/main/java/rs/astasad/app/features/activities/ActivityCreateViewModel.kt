@@ -68,7 +68,7 @@ internal class ActivityCreateViewModel(
                     val options = schools.listSchools()
                     _state.update { it.copy(schoolOptions = options) }
                 } else {
-                    val school = schools.getSchool(assignedSchoolId)
+                    val school = schools.getSchool(assignedSchoolId)?.takeIf { it.archivedAt == null }
                     _state.update {
                         if (school != null) it.withSchool(school)
                         else it.copy(school = null, schoolLoadError = R.string.activity_create_assigned_school_missing)
@@ -107,7 +107,7 @@ internal class ActivityCreateViewModel(
         }
         viewModelScope.launch {
             try {
-                val school = schools.getSchool(id)
+                val school = schools.getSchool(id)?.takeIf { it.archivedAt == null }
                 if (school == null) showSchoolError(R.string.activity_create_school_missing)
                 else _state.update { it.withSchool(school) }
             } catch (cancelled: CancellationException) {
@@ -140,7 +140,7 @@ internal class ActivityCreateViewModel(
         _state.update { it.copy(submitting = true) }
         viewModelScope.launch {
             try {
-                if (schools.getSchool(schoolId) == null) {
+                if (schools.getSchool(schoolId)?.takeIf { it.archivedAt == null } == null) {
                     _state.update {
                         it.copy(
                             school = null,

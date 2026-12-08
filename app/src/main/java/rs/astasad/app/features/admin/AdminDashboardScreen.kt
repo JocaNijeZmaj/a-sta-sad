@@ -20,7 +20,8 @@ import rs.astasad.app.ui.theme.AstaTheme
 fun AdminDashboardScreen(
     onCreateActivity: (() -> Unit)? = null,
     onManageActivities: (() -> Unit)? = null,
-    onManageUsers: (() -> Unit)? = null
+    onManageUsers: (() -> Unit)? = null,
+    onArchiveCatalog: (() -> Unit)? = null
 ) {
     AstaPlaceholderContent(
         title = stringResource(R.string.admin_dashboard_title),
@@ -43,6 +44,11 @@ fun AdminDashboardScreen(
                 modifier = Modifier.fillMaxWidth()
             )
         }
+        if (onArchiveCatalog != null) {
+            OutlinedButton(
+                onClick = onArchiveCatalog, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium
+            ) { Text(stringResource(R.string.catalog_archive_title)) }
+        }
         if (onManageUsers == null) AstaCard(modifier = Modifier.fillMaxWidth()) {
             Text(
                 stringResource(R.string.admin_dashboard_section),
@@ -61,7 +67,9 @@ fun AdminDashboardScreen(
 private fun AdminDashboardScreenPreview() {
     AstaTheme {
         AstaAppScaffold(title = null, bottomBar = {}) { modifier ->
-            Box(modifier) { AdminDashboardScreen(onCreateActivity = {}, onManageActivities = {}, onManageUsers = {}) }
+            Box(modifier) {
+                AdminDashboardScreen(onCreateActivity = {}, onManageActivities = {}, onManageUsers = {}, onArchiveCatalog = {})
+            }
         }
     }
 }

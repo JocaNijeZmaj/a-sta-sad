@@ -47,7 +47,7 @@ class FirebaseAuthEmulatorTest {
     @Test
     fun signInSessionSignOutAndPasswordResetUseTheLocalEmulator() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("fb06AuthEmulator") == "true")
-        assertTrue("Cloud routing must be disabled for this test", BuildConfig.FIREBASE_FUNCTIONS_EMULATOR_ORIGIN.isNotEmpty())
+        assertTrue("Cloud routing must be disabled for this test", !BuildConfig.FIREBASE_CLOUD)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         assertTrue(context.applicationContext is FirebaseDevApplication)
         val app = FirebaseApp.getInstance()

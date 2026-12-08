@@ -7,6 +7,7 @@ import {
   limit, orderBy, query, serverTimestamp, setDoc, Timestamp, updateDoc, where, writeBatch,
 } from 'firebase/firestore';
 
+const scoped = process.env.SPARK_CLOUD_ENROLLMENT_RULES === '1';
 const projectId = 'demo-asta-sad-fb12';
 const at = (date) => Timestamp.fromDate(new Date(date));
 const beforeDeadline = at('2026-11-20T09:00:00Z');
@@ -37,7 +38,8 @@ function profile(uid, role, extra = {}) {
 test('FB-12 activity permissions in an isolated project', async (suite) => {
   assert.equal(process.env.GCLOUD_PROJECT, projectId, 'Use the dedicated demo emulator project.');
   assert.equal(process.env.FIRESTORE_EMULATOR_HOST, '127.0.0.1:8080');
-  const rules = await readFile(new URL('../../../firestore.rules', import.meta.url), 'utf8');
+  const path = scoped ? '../../../firebase/spark-enrollment/firestore.rules' : '../../../firestore.rules';
+  const rules = await readFile(new URL(path, import.meta.url), 'utf8');
   const env = await initializeTestEnvironment({ projectId, firestore: { host: '127.0.0.1', port: 8080, rules } });
   suite.after(() => env.cleanup());
   const client = (uid, claims) => env.authenticatedContext(uid, claims).firestore();

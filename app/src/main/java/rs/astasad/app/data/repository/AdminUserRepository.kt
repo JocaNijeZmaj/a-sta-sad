@@ -5,6 +5,10 @@ import rs.astasad.app.data.model.UserProfile
 import rs.astasad.app.data.model.UserRole
 
 internal interface AdminUserRepository {
+    val usesInvitations: Boolean get() = false
+    suspend fun invite(email: String, displayName: String, role: UserRole, schoolId: String?): AdminInvitation =
+        throw AdminUserFailure(AdminUserFailure.Reason.CONFIGURATION)
+
     suspend fun listPage(afterUid: String?): AdminUserPage
     suspend fun getUser(uid: String): ManagedUser?
     suspend fun create(email: String, displayName: String, role: UserRole, schoolId: String?): String
@@ -12,6 +16,8 @@ internal interface AdminUserRepository {
     suspend fun changeStatus(user: ManagedUser, action: AdminUserAction)
     suspend fun sendOnboarding(user: ManagedUser)
 }
+
+internal data class AdminInvitation(val code: String, val expiresAt: Instant)
 
 internal data class AdminUserPage(
     val users: List<UserProfile>,
@@ -24,7 +30,7 @@ internal data class ManagedUser(
     val revision: Instant,
     val deactivated: Boolean,
     val provisioning: Boolean,
-    val authEnabled: Boolean
+    val authEnabled: Boolean?
 )
 
 internal data class ManagedUserEdit(

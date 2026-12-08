@@ -29,7 +29,7 @@ class FirebaseActivityEmulatorTest {
         assumeTrue(arguments.getString("fb12ActivityEmulator") == "true")
         val password = checkNotNull(arguments.getString("fb12SeedPassword")) { "Supply the local FB-05 seed password" }
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        assertTrue(BuildConfig.FIREBASE_FUNCTIONS_EMULATOR_ORIGIN.isNotEmpty())
+        assertTrue(!BuildConfig.FIREBASE_CLOUD)
         assertTrue(context.applicationContext is FirebaseDevApplication)
         assertEquals("a-sta-sad-dev", FirebaseApp.getInstance().options.projectId)
 

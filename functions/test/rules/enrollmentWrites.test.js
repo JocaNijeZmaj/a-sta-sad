@@ -186,13 +186,15 @@ test('SPARK-02 atomic enrollment rules', { timeout: 120_000 }, async (suite) => 
       const db = client(student);
       await assertSucceeds(getDocFromServer(doc(db, 'users', student)));
       await assertFails(getDocFromServer(doc(db, 'users', highschool)));
-      await assertFails(getDocFromServer(doc(db, 'schools', 'school-a')));
-      for (const uid of ['admin', 'professor', student]) {
-        const manager = client(uid);
-        await assertFails(writeBatch(manager).update(activityDoc(manager, id), { capacity: 5, updatedAt: serverTimestamp() }).commit());
-      }
-      return;
+      await assertSucceeds(getDocFromServer(doc(db, 'schools', 'school-a')));
+      await assertFails(writeBatch(db).update(doc(db, 'schools', 'school-a'), {
+        archivedAt: serverTimestamp(), archivedFromUpdatedAt: old, updatedAt: serverTimestamp(),
+      }).commit());
     }
+    const ordinary = client(student);
+    await assertFails(writeBatch(ordinary).update(activityDoc(ordinary, id), {
+      capacity: 5, updatedAt: serverTimestamp(),
+    }).commit());
     for (const uid of ['admin', 'professor']) {
       const db = client(uid);
       await assertSucceeds(writeBatch(db).update(activityDoc(db, id), { capacity: uid === 'admin' ? 3 : 4, updatedAt: serverTimestamp() }).commit());

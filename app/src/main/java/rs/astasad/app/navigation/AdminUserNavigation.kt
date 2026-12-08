@@ -33,6 +33,8 @@ internal class AdminUserTools(
     private val repository: AdminUserRepository,
     private val schools: SchoolRepository
 ) {
+    val usesInvitations get() = repository.usesInvitations
+
     fun list(entry: NavBackStackEntry): AdminUsersViewModel {
         val factory = viewModelFactory { initializer { AdminUsersViewModel(repository, schools) } }
         return ViewModelProvider(entry, factory)[AdminUsersViewModel::class.java]
@@ -60,6 +62,7 @@ internal fun NavGraphBuilder.adminUserScreens(nav: NavHostController, adminUid: 
             onCreate = {
                 if (nav.currentBackStackEntry == entry) nav.navigate("admin-user/$NEW_USER")
             },
+            usesInvitations = tools.usesInvitations,
             onOpen = { uid ->
                 if (nav.currentBackStackEntry == entry) nav.navigate(userRoute(uid))
             }

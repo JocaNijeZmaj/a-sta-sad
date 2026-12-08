@@ -38,7 +38,7 @@ class ActivityFeedEmulatorTest {
         assumeTrue(arguments.getString("act01FeedEmulator") == "true")
         val password = checkNotNull(arguments.getString("act01SeedPassword")) { "Supply the local FB-05 seed password" }
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        assertTrue(BuildConfig.FIREBASE_FUNCTIONS_EMULATOR_ORIGIN.isNotEmpty())
+        assertTrue(!BuildConfig.FIREBASE_CLOUD)
         assertTrue(context.applicationContext is FirebaseDevApplication)
         assertEquals("a-sta-sad-dev", FirebaseApp.getInstance().options.projectId)
         val auth = FirebaseAuthRepository(context)
@@ -67,7 +67,8 @@ class ActivityFeedEmulatorTest {
                 waitFor("Od ideje do prototipa. Program obuhvata praktičan primer i razgovor sa mentorima.")
                 compose.onNode(hasScrollAction()).performScrollToNode(hasText(context.getString(R.string.activity_detail_reserved)))
                 compose.onNodeWithText(context.getString(R.string.activity_detail_reserved)).assertIsDisplayed()
-                compose.onNodeWithText(context.getString(R.string.activity_detail_edit)).assertDoesNotExist()
+                val edit = compose.onNodeWithText(context.getString(R.string.activity_detail_edit))
+                if (uid in setOf("fb05-admin-01", "fb05-professor-01")) edit.assertExists() else edit.assertDoesNotExist()
                 compose.onNodeWithContentDescription(context.getString(R.string.nav_back)).performClick()
                 compose.onNode(hasScrollAction()).performScrollToNode(hasText(context.getString(R.string.activities_reset_filters)))
                 waitFor(context.getString(R.string.activities_match_count, 1))

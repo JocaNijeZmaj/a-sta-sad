@@ -22,8 +22,6 @@ interface EnrollmentRepository {
         listParticipantPage(activityId).items.map(RosterParticipant::enrollment)
     suspend fun listParticipantPage(activityId: String, after: EnrollmentCursor? = null): RosterPage
     suspend fun getParticipant(activityId: String, studentId: String): RosterParticipant?
-    suspend fun lookupParticipant(activityId: String, email: String): ParticipantIdentity?
-    suspend fun addParticipant(activityId: String, studentId: String): Enrollment
     suspend fun removeParticipant(activityId: String, studentId: String, revision: Instant)
 
     suspend fun createRosterInvitation(activityId: String): RosterInvitation = invitationsUnavailable()

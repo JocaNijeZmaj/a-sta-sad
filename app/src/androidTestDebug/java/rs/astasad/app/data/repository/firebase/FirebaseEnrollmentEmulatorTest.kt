@@ -27,7 +27,7 @@ class FirebaseEnrollmentEmulatorTest {
         assumeTrue(arguments.getString("fb14EnrollmentEmulator") == "true")
         val password = checkNotNull(arguments.getString("fb14SeedPassword"))
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        assertTrue(BuildConfig.FIREBASE_FUNCTIONS_EMULATOR_ORIGIN.isNotEmpty())
+        assertTrue(!BuildConfig.FIREBASE_CLOUD)
         assertEquals("a-sta-sad-dev", FirebaseApp.getInstance().options.projectId)
         val auth = FirebaseAuthRepository(context)
         val activities = FirebaseActivityRepository(context)
@@ -139,9 +139,13 @@ class FirebaseEnrollmentEmulatorTest {
                 expect(Reason.ACCESS) { roster.getParticipant(other, student) }
                 expect(Reason.ACCESS) { roster.removeParticipant(other, student, otherEnrollment.updatedAt) }
 
-                val candidate = checkNotNull(roster.lookupParticipant(own, "$highschool@example.invalid"))
+                auth.signIn("$highschool@example.invalid", password)
+                val firstCode = FirebaseEnrollmentRepository(context, highschool).createRosterInvitation(own)
+                auth.signIn("$professor@example.invalid", password)
+                val candidate = roster.inspectRosterInvitation(own, firstCode.code)
                 assertEquals(highschool, candidate.studentId)
-                val added = roster.addParticipant(own, highschool)
+                roster.redeemRosterInvitation(own, firstCode.code)
+                val added = checkNotNull(roster.getParticipant(own, highschool)).enrollment
                 assertEquals(candidate.displayName, roster.getParticipant(own, highschool)?.displayName)
                 expect(Reason.CONFLICT) { roster.removeParticipant(own, highschool, added.updatedAt.minusNanos(1000)) }
                 roster.removeParticipant(own, highschool, added.updatedAt)

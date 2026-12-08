@@ -45,9 +45,15 @@ function requireAdmin(profile) {
   }
 }
 
-async function ensureSchool(db, transaction, schoolId) {
-  if (schoolId !== null && !(await transaction.get(db.collection('schools').doc(schoolId))).exists) {
-    throw new HttpsError('invalid-argument', 'The selected school does not exist.');
+function archivedCatalogEntry(data) {
+  return Object.hasOwn(data, 'archivedAt') || Object.hasOwn(data, 'archivedFromUpdatedAt');
+}
+
+async function ensureSchool(db, transaction, schoolId, requireActive = false) {
+  if (schoolId === null) return;
+  const school = await transaction.get(db.collection('schools').doc(schoolId));
+  if (!school.exists || (requireActive && archivedCatalogEntry(school.data()))) {
+    throw new HttpsError('invalid-argument', 'The selected school does not exist or is archived.');
   }
 }
 
@@ -162,8 +168,10 @@ export function privilegedAccounts({ auth, db }) {
       const target = db.collection(collection).doc(docId(id, 'catalog ID'));
       await db.runTransaction(async (transaction) => {
         await requireManagedAdmin(db, transaction, (await transaction.get(caller)).data());
-        if (!(await transaction.get(target)).exists) {
-          throw new HttpsError('not-found', 'The catalog entry does not exist.');
+        const entry = await transaction.get(target);
+        if (!entry.exists) throw new HttpsError('not-found', 'The catalog entry does not exist.');
+        if (archivedCatalogEntry(entry.data())) {
+          throw new HttpsError('failed-precondition', 'Archived catalog entries must be retained.');
         }
         for (const reference of catalogReferences[collection]) {
           const query = db.collection(reference.collection).where(reference.field, '==', id).limit(1);
@@ -227,7 +235,7 @@ export function privilegedAccounts({ auth, db }) {
       try {
         await db.runTransaction(async (transaction) => {
           await requireManagedAdmin(db, transaction, (await transaction.get(caller)).data());
-          await ensureSchool(db, transaction, schoolId);
+          await ensureSchool(db, transaction, schoolId, true);
           transaction.create(users.doc(account.uid), profileFor(account, role, schoolId));
           transaction.create(accountLifecycle(account.uid), { state: 'PROVISIONING', updatedAt: FieldValue.serverTimestamp() });
         });
@@ -281,11 +289,14 @@ export function privilegedAccounts({ auth, db }) {
       await db.runTransaction(async (transaction) => {
         await requireManagedAdmin(db, transaction, (await transaction.get(caller)).data());
         const current = await targetProfile(transaction, target);
+        if (current.deactivatedAt != null) {
+          throw new HttpsError('failed-precondition', 'Application access was permanently deactivated.', 'DEACTIVATED');
+        }
         requireRevision(data, current);
         requireReadyAccount((await transaction.get(accountLifecycle(target.id))).get('state'));
         const role = data.role ?? current.role;
         const schoolId = schoolAssignment(Object.hasOwn(data, 'schoolId') ? data.schoolId : current.schoolId, role);
-        await ensureSchool(db, transaction, schoolId);
+        await ensureSchool(db, transaction, schoolId, schoolId !== (current.schoolId ?? null));
         if (current.programId != null) {
           const program = await transaction.get(db.collection('programs').doc(docId(current.programId, 'programId')));
           if (!program.exists || (schoolId != null && program.get('schoolId') !== schoolId)) {
@@ -325,6 +336,9 @@ export function privilegedAccounts({ auth, db }) {
         // including when two admins attempt to demote or deactivate each other concurrently.
         await requireManagedAdmin(db, transaction, (await transaction.get(caller)).data());
         const current = await targetProfile(transaction, target);
+        if (current.deactivatedAt != null) {
+          throw new HttpsError('failed-precondition', 'Application access was permanently deactivated.', 'DEACTIVATED');
+        }
         requireRevision(data, current);
         const lifecycle = (await transaction.get(marker)).get('state');
         requireReadyAccount(lifecycle, deactivating);

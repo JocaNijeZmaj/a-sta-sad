@@ -19,9 +19,9 @@ This is the FB-04 storage and query contract for the nine top-level collections.
 
 | Collection / model | Required fields and Firestore types | Optional fields and Firestore types | Creation defaults |
 | --- | --- | --- | --- |
-| `users` / `UserProfile` | `displayName`, `email`, `role`, `status` (string); `createdAt`, `updatedAt` (timestamp) | `schoolId`, `programId`, `phone` (string) | Self-registration assigns `HIGHSCHOOL_STUDENT` on the server. Trusted provisioning chooses other roles. New approved accounts start `ACTIVE`. |
-| `schools` / `School` | `name`, `city`, `description` (string); `createdAt`, `updatedAt` (timestamp) | `website` (string) | No status or additional defaults. |
-| `programs` / `Program` | `schoolId`, `title`, `description` (string); `createdAt`, `updatedAt` (timestamp) | None | No status or additional defaults. |
+| `users` / `UserProfile` | `displayName`, `email`, `role`, `status` (string); `createdAt`, `updatedAt` (timestamp) | `schoolId`, `programId`, `phone`, `invitationId` (string); `managedFromUpdatedAt`, `deactivatedAt` (timestamp) | Verified recipients redeem an Admin invitation to create an `ACTIVE` profile with the assigned role and school. Earlier profiles can omit the invitation and management fields. |
+| `schools` / `School` | `name`, `city`, `description` (string); `createdAt`, `updatedAt` (timestamp) | `website` (string), `archivedAt` and `archivedFromUpdatedAt` (timestamps) | Active rows omit both archive fields. |
+| `programs` / `Program` | `schoolId`, `title`, `description` (string); `createdAt`, `updatedAt` (timestamp) | `archivedAt` and `archivedFromUpdatedAt` (timestamps) | Active rows omit both archive fields. |
 | `activities` / `PromoActivity` | `schoolId`, `authorId`, `title`, `description`, `type`, `location`, `status` (string); `startsAt`, `endsAt`, `createdAt`, `updatedAt` (timestamp); `capacity`, `cost`, `reservedSeatCount` (integer) | `visitCount` (integer), `timeSlots` (array of maps), `schedulePreviousUpdatedAt` (timestamp) | `PUBLISHED`, `reservedSeatCount = 0`. Supply cost explicitly, with zero for a free event. |
 | `enrollments` / `Enrollment` | `activityId`, `studentId`, `status` (string); `createdAt`, `updatedAt` (timestamp) | `cancellationReason`, `completionNote`, `participantDisplayName` (string); `cancelledFromUpdatedAt`, `completedFromUpdatedAt` (timestamps for direct self-service transitions) | `ACTIVE`, notes and transition revisions absent. |
 | `questions` / `Question` | `authorId`, `title`, `body`, `status` (string); `tags` (array of strings); `createdAt`, `updatedAt` (timestamp); `publishedAnswerCount` (integer) | `schoolId`, `acceptedAnswerId` (string) | `PUBLISHED`, `tags = []` if none supplied, `publishedAnswerCount = 0`. |
@@ -41,7 +41,7 @@ Firestore `activities.cost` maps to Kotlin `costMinorUnits: Long` and holds RSD 
 | `questions`, `answers` | `PUBLISHED` → `HIDDEN` for admin moderation. Author deletion of an answer also uses `HIDDEN` to preserve references. Restoration is outside the MVP contract. |
 | `reports` | `OPEN` → `RESOLVED` or `DISMISSED`, by an admin. Both are terminal. |
 
-Schools, programs, and votes have no status field. Reapplying updates the same enrollment, keeps its original `createdAt`, refreshes `updatedAt`, and clears prior cancellation/completion notes. Repeat application to an already active record leaves it unchanged. This design stores the latest enrollment state and does not preserve a full attempt or transition history. A separate audit mechanism would be required for that history.
+Schools and programs use terminal archive timestamps. Votes have no status field. Reapplying updates the same enrollment, keeps its original `createdAt`, refreshes `updatedAt`, and clears prior cancellation/completion notes. Repeat application to an already active record leaves it unchanged. This design stores the latest enrollment state and does not preserve a full attempt or transition history. A separate audit mechanism would be required for that history.
 
 ## Relationships and future authorization
 
@@ -80,18 +80,18 @@ The local enrollment callables atomically update the canonical enrollment and it
 
 | Caller | User profiles | Schools and programs |
 | --- | --- | --- |
-| Active admin with a valid profile | Get or list all profiles. Edit own display name and phone. | Get, list, create, and edit. Delete through the trusted catalog callable. |
-| Active professor, student, or high-school student with a valid profile | Get own profile and edit own display name and phone. | Get and list across schools. FB-12 scopes professor activity management to the assigned school. |
+| Active admin with a valid profile | Get or list all profiles. Edit another account via the guarded transaction. | Get, list, create, edit, and archive. |
+| Active professor, student, or high-school student with a valid profile | Get own profile and edit own display name and phone under the full local policy. | Get and list across schools. FB-12 scopes professor activity management to the assigned school. |
 | Banned account | Get own well-formed profile, including status. | Denied. |
-| Signed out or missing/malformed caller profile | Denied. | Denied. |
+| Signed out or missing/malformed caller profile | Signed-in users can check whether their own profile exists. A verified invite recipient can initialize their own profile in the redemption transaction. | Denied. |
 
 Authorization uses the Auth UID and the current Firestore profile. Every protected operation checks the caller's profile fields and status. A supplied school must exist. A supplied program must exist and match the supplied school when both IDs are present. Professors require a school. An owner with a structurally valid profile may still get it if an assignment is stale, so the app can inspect its status. This read returns the whole profile because Firestore rules authorize reads at document level. Admins can also inspect malformed target profiles for account management.
 
-Self-edits require a nonempty display name up to 100 characters and permit a string, null, or absent phone. They must use a server timestamp for `updatedAt`. Users cannot create or delete profiles or directly change privileged fields, including another user's role, status, or assignments. Catalog writes require the documented fields, string types, nonempty required text, and server audit timestamps. Edits preserve `createdAt` and a program's original `schoolId`.
+The full local Rules use the existing self-edit contract. Self-edits require a nonempty display name up to 100 characters and permit a string, null, or absent phone. They must use a server timestamp for `updatedAt`. Clients cannot delete profiles. Creation requires an invitation redemption, and changes to roles, status and school assignments require the guarded Admin transaction. Catalog writes require the documented fields, string types, nonempty required text, and server audit timestamps. Edits preserve `createdAt` and a program's original `schoolId`.
 
-ID-06 paginates admin user reads by document ID. Privileged profile fields and account status remain callable-only. A deactivated account keeps its `users/{uid}` profile as `BANNED` so authorship and enrollment references remain intact. The backend records provisioning and permanent deactivation under private `_managedAccountLifecycle/{uid}` documents, which clients cannot read or write. [Account lifecycle and emulator verification](PRIVILEGED_ROLES.md#verify-android-user-management)
+SPARK-11 keeps Admin pagination by document ID. `accountInvitations/{code}` binds a one-use random code to a verified email, the assigned role and school, and a live issuer. Redemption preserves the consumed receipt and creates `users/{uid}` in the same transaction. A private `_accountAdmin/writes` revision witness serializes Admin role and status changes. Permanent app deactivation retains the canonical profile as `BANNED` with `deactivatedAt`, preserving authorship and enrollment references. Legacy `_managedAccountLifecycle/{uid}` tombstones still block changes. [Invitation and account lifecycle contract](SPARK_MIGRATION.md#spark-11--spark-compatible-application-account-management)
 
-The trusted `deleteCatalogEntry` callable checks active admin authorization and queries incoming references in the same transaction as deletion. For a school it checks programs, users, activities, and questions. For a program it checks assigned users. Direct client deletes are denied because Rules cannot query for incoming references. Future trusted writers that add references must check the parent in the same transaction as the write.
+School and program removal archives the existing document. Active admins use a revision-checked transaction with server `archivedAt` and `updatedAt`, plus the exact prior `archivedFromUpdatedAt`. Legacy active rows omit both archive fields. Authorized reads by ID continue to resolve historical links. Direct hard deletes are denied. New school-linked activities, questions, programs, and account assignments require a nonarchived school at commit time. The former hard-delete callable remains a local regression baseline for unarchived entries.
 
 ### Local verification
 
@@ -182,7 +182,7 @@ All three return `answerId` on success. Revision timestamps use `{seconds, nanos
 
 `FirebaseSchoolRepository(context)` and `FirebaseProgramRepository(context)` implement the existing catalog interfaces. Lists fetch the first 25 server results ordered by school name or program title, then document ID. Program lists filter by the exact school document ID. An absent document returns null. A returned row with missing or wrongly typed data raises `CatalogFailure` with its document ID. Firestore excludes rows missing the sort field from ordered queries. Local search can filter the returned page when ID-05 adds a catalog screen.
 
-Creates and edits use Firestore server timestamps. An edit preserves the creation timestamp and a program's original school ID. Deletion calls the existing `deleteCatalogEntry` function with a Firebase Auth ID token and leaves reference checks to the backend. The callable remains available through the local emulator during the migration. If creation succeeds but the read-back fails, `CREATED_RESULT_UNAVAILABLE` includes the committed document ID for reloading.
+Creates and edits use Firestore server timestamps. An edit preserves the creation timestamp and a program's original school ID. Repository deletion methods archive through Firestore. Catalog lists skip archives and hide programs below an archived school. Historical reads by ID continue to return the retained document. If creation succeeds but the read-back fails, `CREATED_RESULT_UNAVAILABLE` includes the committed document ID for reloading.
 
 ### Verify with seeded emulators
 
@@ -257,7 +257,7 @@ npm exec --yes --package=firebase-tools -- firebase emulators:exec --only auth,f
 
 - All active roles can read published activities across schools. Active admins can also read every other status. Active professors can read all statuses at their assigned school. Banned, signed-out, and missing or invalid profiles are denied. The verified Auth UID and its live Firestore profile determine access.
 - Use `status == PUBLISHED` for the shared feed. For a professor's cancelled or removed list, supply the assigned `schoolId` together with the requested `status`. An unscoped professor query for an unpublished status is denied even when it would return no rows. An admin can omit the school filter. The existing FB-11 query shapes and indexes support these calls. Firestore can deny a missing detail read when its fields are needed to prove access. A direct admin read of an absent record returns null.
-- Creation requires an active admin or the school's active professor, an existing school, an author matching the Auth UID, `PUBLISHED`, zero reservations, and server audit timestamps. Client creation omits `visitCount` and `timeSlots`. Rules validate required fields, activity type, nonblank text, chronological dates, positive integer capacity, and nonnegative integer cost.
+- Creation requires an active admin or the school's active professor, an existing nonarchived school, an author matching the Auth UID, `PUBLISHED`, zero reservations, and server audit timestamps. Client creation omits `visitCount` and `timeSlots`. Rules validate required fields, activity type, nonblank text, chronological dates, positive integer capacity, and nonnegative integer cost.
 - Only admins and owning-school professors can edit. School, author, `createdAt`, reservation count, and visit count are immutable in client writes. Capacity must cover existing reservations. Form edits and status transitions use separate writes with server `updatedAt`. Removal sets terminal `REMOVED`, retains references, and is the only client deletion path. Client hard deletes are denied for all roles.
 
 ### Verify FB-12 locally

@@ -39,7 +39,8 @@ service cloud.firestore {
       let schoolId = data.get('schoolId', null);
       let programId = data.get('programId', null);
       return data.keys().hasAll(['displayName', 'email', 'role', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['displayName', 'email', 'role', 'status', 'createdAt', 'updatedAt', 'schoolId', 'programId', 'phone'])
+        && data.keys().hasOnly(['displayName', 'email', 'role', 'status', 'createdAt', 'updatedAt', 'schoolId', 'programId', 'phone',
+          'invitationId', 'managedFromUpdatedAt', 'deactivatedAt'])
         && nonempty(data.displayName) && data.displayName.size() <= 100
         && nonempty(data.email) && data.email.size() <= 254
         && data.role in roles() && data.status in ['ACTIVE', 'BANNED']
@@ -307,28 +308,174 @@ service cloud.firestore {
         && validAudit(data) && existsAfter(schoolPath(data.schoolId));
     }
 
+    function catalogSchoolIsActive(schoolId) {
+      let school = getAfter(schoolPath(schoolId)).data;
+      return school != null && !school.keys().hasAny(['archivedAt', 'archivedFromUpdatedAt']);
+    }
+
+    function canArchiveCatalog(before, after) {
+      return !before.keys().hasAny(['archivedAt', 'archivedFromUpdatedAt'])
+        && before.updatedAt is timestamp && before.createdAt is timestamp && before.updatedAt >= before.createdAt
+        && request.time > before.updatedAt && after.updatedAt == request.time
+        && after.archivedAt == request.time && after.archivedFromUpdatedAt == before.updatedAt
+        && after.diff(before).affectedKeys().hasOnly(['archivedAt', 'archivedFromUpdatedAt', 'updatedAt'])
+        && callerHasRole(['ADMIN']);
+    }
+
+    function accountInvitePath(code) {
+      return /databases/$(database)/documents/accountInvitations/$(code);
+    }
+
+    function adminWritePath() {
+      return /databases/$(database)/documents/_accountAdmin/writes;
+    }
+
+    function legacyAccountPath(uid) {
+      return /databases/$(database)/documents/_managedAccountLifecycle/$(uid);
+    }
+
+    function accountCode(code) {
+      return code is string && code.matches('[0-9a-f]{64}');
+    }
+
+    function inviteEmailMatches(invite) {
+      return request.auth != null && request.auth.token.email_verified == true
+        && request.auth.token.email is string && request.auth.token.email.lower() == invite.email;
+    }
+
+    function activeAccountAssignment(schoolId, role) {
+      return schoolId == null ? role != 'PROFESSOR' : documentId(schoolId) && catalogSchoolIsActive(schoolId);
+    }
+
+    function validAccountInvite(data) {
+      let fields = ['email', 'displayName', 'role', 'schoolId', 'issuerUid', 'createdAt', 'expiresAt'];
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields)
+        && data.email is string && data.email.size() <= 254 && data.email == data.email.lower()
+        && data.email.matches('[^\\s@]+@[^\\s@]+[.][^\\s@]+')
+        && nonempty(data.displayName) && data.displayName.size() <= 100
+        && data.displayName.matches('(?s).*[^\\s\\p{Z}].*')
+        && data.role in roles() && activeAccountAssignment(data.schoolId, data.role)
+        && data.issuerUid == request.auth.uid && data.createdAt == request.time
+        && data.expiresAt is timestamp && data.expiresAt > request.time
+        && data.expiresAt <= request.time + duration.value(24, 'h');
+    }
+
+    function inviteIsRedeemable(data) {
+      return inviteEmailMatches(data) && !data.keys().hasAny(['redeemedBy', 'redeemedAt'])
+        && data.expiresAt > request.time && activeAccountAssignment(data.schoolId, data.role)
+        && activeProfile(get(userPath(data.issuerUid)).data, ['ADMIN']);
+    }
+
+    function profileAgreesWithInvite(profile, invite, code) {
+      return profile.invitationId == code && profile.email == invite.email
+        && profile.displayName == invite.displayName && profile.role == invite.role
+        && profile.get('schoolId', null) == invite.schoolId
+        && profile.status == 'ACTIVE' && profile.createdAt == request.time && profile.updatedAt == request.time
+        && profile.keys().hasOnly(['invitationId', 'email', 'displayName', 'role', 'schoolId', 'status', 'createdAt', 'updatedAt']);
+    }
+
+    function acceptsAccountInvite(profile) {
+      let code = profile.invitationId;
+      let path = accountInvitePath(code);
+      let invite = get(path).data;
+      let after = getAfter(path).data;
+      return accountCode(code) && inviteIsRedeemable(invite)
+        && profileAgreesWithInvite(profile, invite, code)
+        && after.redeemedBy == request.auth.uid && after.redeemedAt == request.time;
+    }
+
+    match /accountInvitations/{code} {
+      allow create: if callerHasRole(['ADMIN']) && accountCode(code) && validAccountInvite(request.resource.data);
+      allow get: if request.auth != null
+        && ((resource != null && resource.data.issuerUid == request.auth.uid && callerHasRole(['ADMIN']))
+          || (resource != null && !resource.data.keys().hasAny(['redeemedAt'])
+            && resource.data.expiresAt > request.time && inviteEmailMatches(resource.data)));
+      allow update: if accountCode(code) && inviteIsRedeemable(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['redeemedBy', 'redeemedAt'])
+        && request.resource.data.redeemedBy == request.auth.uid && request.resource.data.redeemedAt == request.time
+        && !exists(userPath(request.auth.uid))
+        && profileAgreesWithInvite(getAfter(userPath(request.auth.uid)).data, resource.data, code);
+    }
+
+    match /_managedAccountLifecycle/{uid} {
+      // Preserve the terminal status of old emulator-managed accounts.
+      allow get: if callerHasRole(['ADMIN']) && exists(userPath(uid));
+    }
+
+    match /_accountAdmin/writes {
+      allow get: if callerHasRole(['ADMIN']);
+      allow create, update: if validAdminWitness(request.resource.data);
+
+      function validAdminWitness(data) {
+        let target = userPath(data.targetUid);
+        let before = get(target).data;
+        let after = getAfter(target).data;
+        return request.auth != null && documentId(data.targetUid) && data.targetUid != request.auth.uid
+          && data.keys().hasOnly(['targetUid', 'updatedAt', 'previousUpdatedAt'])
+          && data.updatedAt == request.time
+          && (resource == null ? data.previousUpdatedAt == null
+            : data.previousUpdatedAt == resource.data.updatedAt && resource.data.updatedAt < request.time)
+          && before.updatedAt < request.time && after.updatedAt == request.time
+          && after.managedFromUpdatedAt == before.updatedAt;
+      }
+    }
+
+    function validManagedAccountEdit(before, after, changed) {
+      let targetedFields = ['displayName', 'phone', 'role', 'schoolId'];
+      let assignmentChanged = changed.hasAny(['schoolId', 'role']);
+      let school = after.get('schoolId', null);
+      let program = after.get('programId', null);
+      return changed.hasAny(targetedFields) && changed.hasOnly(targetedFields.concat(['managedFromUpdatedAt', 'updatedAt']))
+        && (!assignmentChanged || activeAccountAssignment(school, after.role))
+        && (program == null || validProgramAssignment(program, school));
+    }
+
+    function validManagedAccountStatus(before, after, changed) {
+      return changed.hasOnly(['status', 'deactivatedAt', 'managedFromUpdatedAt', 'updatedAt'])
+        && (changed.hasAny(['deactivatedAt']) ? after.deactivatedAt == request.time && after.status == 'BANNED'
+          : after.status != before.status && before.status in ['ACTIVE', 'BANNED'] && after.status in ['ACTIVE', 'BANNED']);
+    }
+
+    function validAdminProfileChange(uid, before, after) {
+      let changed = after.diff(before).affectedKeys();
+      let witness = getAfter(adminWritePath()).data;
+      return request.auth != null && !isOwner(uid) && callerHasRole(['ADMIN'])
+        && !before.keys().hasAny(['deactivatedAt']) && !exists(legacyAccountPath(uid))
+        && validProfile(before) && validProfile(after)
+        && after.managedFromUpdatedAt == before.updatedAt && after.updatedAt == request.time
+        && before.updatedAt < request.time && witness.targetUid == uid && witness.updatedAt == request.time
+        && (changed.hasAny(['status', 'deactivatedAt'])
+          ? validManagedAccountStatus(before, after, changed) : validManagedAccountEdit(before, after, changed));
+    }
+
     match /users/{uid} {
       // A banned owner can still read their own status.
-      allow get: if isAdmin() || (isOwner(uid) && validProfile(resource.data));
-      allow list: if isAdmin();
+      allow get: if callerHasRole(['ADMIN']) || (isOwner(uid) && (resource == null || validProfile(resource.data)));
+      allow list: if callerHasRole(['ADMIN']);
       allow update: if isOwner(uid) && activeProfile(resource.data, roles())
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'phone', 'updatedAt'])
         && request.resource.data.diff(resource.data).affectedKeys().hasAny(['displayName', 'phone'])
         && validProfile(request.resource.data) && isUpdateAudit();
+      allow create: if isOwner(uid) && acceptsAccountInvite(request.resource.data);
+      allow update: if validAdminProfileChange(uid, resource.data, request.resource.data);
     }
 
     match /schools/{schoolId} {
       allow read: if callerHasRole(roles());
       allow create: if isAdmin() && validSchool(request.resource.data) && isCreationAudit();
-      allow update: if isAdmin() && validSchool(request.resource.data) && isUpdateAudit();
-      // Deletion requires the trusted backend to check incoming references.
+      allow update: if isAdmin() && validSchool(request.resource.data)
+        && !resource.data.keys().hasAny(['archivedAt', 'archivedFromUpdatedAt']) && isUpdateAudit();
+      allow update: if canArchiveCatalog(resource.data, request.resource.data);
     }
 
     match /programs/{programId} {
       allow read: if callerHasRole(roles());
-      allow create: if isAdmin() && validProgram(request.resource.data) && isCreationAudit();
+      allow create: if isAdmin() && validProgram(request.resource.data) && isCreationAudit()
+        && catalogSchoolIsActive(request.resource.data.schoolId);
       allow update: if isAdmin() && validProgram(request.resource.data) && isUpdateAudit()
+        && !resource.data.keys().hasAny(['archivedAt', 'archivedFromUpdatedAt'])
         && request.resource.data.schoolId == resource.data.schoolId;
+      allow update: if canArchiveCatalog(resource.data, request.resource.data);
     }
 
     function scheduleCheckPath(activityId, part) {
@@ -434,6 +581,7 @@ service cloud.firestore {
 
       allow create: if (isAdmin() || ownsActivitySchool(request.resource.data.schoolId))
         && validActivity(request.resource.data) && isCreationAudit()
+        && catalogSchoolIsActive(request.resource.data.schoolId)
         && request.resource.data.authorId == request.auth.uid
         && request.resource.data.status == 'PUBLISHED'
         && request.resource.data.reservedSeatCount == 0
@@ -497,7 +645,7 @@ service cloud.firestore {
           && validTags(data.tags) && data.status == 'PUBLISHED'
           && data.publishedAnswerCount is int && data.publishedAnswerCount == 0
           && data.get('acceptedAnswerId', null) == null
-          && (schoolId == null || (documentId(schoolId) && existsAfter(schoolPath(schoolId))))
+          && (schoolId == null || (documentId(schoolId) && catalogSchoolIsActive(schoolId)))
           && data.createdAt == request.time && data.updatedAt == request.time;
       }
 

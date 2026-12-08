@@ -68,7 +68,8 @@ internal fun decodeSessionProfile(uid: String, data: Map<String, Any?>?): Profil
 }
 
 private val profileFields = setOf(
-    "displayName", "email", "role", "status", "createdAt", "updatedAt", "schoolId", "programId", "phone"
+    "displayName", "email", "role", "status", "createdAt", "updatedAt", "schoolId", "programId", "phone",
+    "invitationId", "managedFromUpdatedAt", "deactivatedAt"
 )
 
 private fun validOptionalId(value: Any?): Boolean =

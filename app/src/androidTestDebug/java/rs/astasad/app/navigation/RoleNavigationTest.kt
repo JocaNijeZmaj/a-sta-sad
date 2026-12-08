@@ -37,6 +37,7 @@ import rs.astasad.app.data.demo.DemoData
 import rs.astasad.app.data.demo.FakeActivityRepository
 import rs.astasad.app.data.demo.FakeEnrollmentRepository
 import rs.astasad.app.data.demo.FakeSchoolRepository
+import rs.astasad.app.data.demo.FakeProgramRepository
 import rs.astasad.app.data.demo.FakeQuestionRepository
 import rs.astasad.app.data.demo.FakeAnswerRepository
 import rs.astasad.app.data.model.AccountStatus
@@ -71,6 +72,9 @@ import rs.astasad.app.data.repository.ManagedUser
 import rs.astasad.app.data.repository.ManagedUserEdit
 import rs.astasad.app.data.repository.ProfileObservation
 import rs.astasad.app.data.repository.SessionProfileRepository
+import rs.astasad.app.data.repository.SchoolRepository
+import rs.astasad.app.data.repository.ProgramRepository
+import rs.astasad.app.features.admin.CatalogArchiveViewModel
 import rs.astasad.app.features.auth.AuthViewModel
 import rs.astasad.app.features.forum.ForumViewModel
 import rs.astasad.app.features.forum.QuestionDetailViewModel
@@ -537,7 +541,61 @@ class RoleNavigationTest {
         node(R.string.roster_title).assertDoesNotExist()
     }
 
-    private fun render(questions: QuestionRepository = FakeQuestionRepository()) {
+    @Test
+    fun adminArchivesProgramAndSchoolOnlyAfterConfirmation() {
+        val admin = setProfile(UserRole.ADMIN)
+        auth.uid.value = admin.id
+        val school = DemoData.schools.first()
+        var program = DemoData.programs.first { it.schoolId == school.id }
+        val archived = mutableListOf<String>()
+        val schools = object : SchoolRepository by FakeSchoolRepository() {
+            override suspend fun listSchools() = listOf(school).filterNot { it.id in archived }
+            override suspend fun deleteSchool(schoolId: String) { archived.add(schoolId) }
+        }
+        val programs = object : ProgramRepository by FakeProgramRepository() {
+            override suspend fun listPrograms(schoolId: String) = listOf(program).filterNot { it.id in archived }
+            override suspend fun deleteProgram(programId: String) { archived.add(programId) }
+            override suspend fun updateProgram(programId: String, title: String, description: String) {
+                check(programId == program.id)
+                program = program.copy(title = title, description = description)
+            }
+        }
+        render(catalog = { CatalogArchiveViewModel(schools, programs) })
+        waitFor(R.string.admin_dashboard_title)
+        node(R.string.catalog_archive_title).performClick()
+        waitForText(school.name)
+        node(R.string.catalog_archive_show_programs).performClick()
+        waitForText(program.title)
+        node(R.string.catalog_editor_edit).performClick()
+        val label = text(R.string.catalog_editor_name)
+        compose.onNode(hasSetTextAction() and hasText(label)).performTextReplacement("Izmenjen smer")
+        node(R.string.catalog_editor_save).performClick()
+        waitForText("Izmenjen smer")
+        waitFor(R.string.catalog_editor_saved)
+        node(R.string.catalog_archive_program).performClick()
+        waitFor(R.string.catalog_archive_confirm_title)
+        compose.runOnIdle { assertEquals(emptyList<String>(), archived) }
+        node(R.string.activity_edit_keep).performClick()
+        waitForText(program.title)
+        node(R.string.catalog_archive_program).performClick()
+        node(R.string.catalog_archive_confirm).performClick()
+        waitFor(R.string.catalog_archive_success)
+        compose.runOnIdle { assertEquals(listOf(program.id), archived) }
+        node(R.string.catalog_archive_show_schools).performClick()
+        waitForText(school.name)
+        node(R.string.catalog_archive_school).performClick()
+        node(R.string.catalog_archive_confirm).performClick()
+        waitFor(R.string.catalog_archive_success)
+        compose.runOnIdle { assertEquals(listOf(program.id, school.id), archived) }
+        profiles.observation.value = ProfileObservation.Verified(admin.copy(role = UserRole.STUDENT))
+        waitFor(R.string.student_dashboard_title)
+        node(R.string.catalog_archive_title).assertDoesNotExist()
+    }
+
+    private fun render(
+        questions: QuestionRepository = FakeQuestionRepository(),
+        catalog: (() -> CatalogArchiveViewModel)? = null
+    ) {
         compose.runOnUiThread {
             authViewModel = AuthViewModel(auth)
             profileViewModel = ProfileSessionViewModel(authViewModel.session, profiles)
@@ -606,6 +664,7 @@ class RoleNavigationTest {
                         QuestionDetailViewModel(id, viewer, questions, FakeAnswerRepository(), schools)
                     },
                     adminUsers = AdminUserTools(FakeAdminUsers(), schools),
+                    createCatalogArchive = catalog,
                     createMyEnrollments = { viewer ->
                         MyEnrollmentsViewModel(viewer, ownEnrollments(viewer), activities, schools)
                     },

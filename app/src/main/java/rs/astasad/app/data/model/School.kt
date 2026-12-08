@@ -9,5 +9,6 @@ data class School(
     val description: String,
     val createdAt: Instant,
     val updatedAt: Instant,
-    val website: String? = null
+    val website: String? = null,
+    val archivedAt: Instant? = null
 )

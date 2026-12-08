@@ -15,6 +15,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
@@ -55,9 +58,14 @@ import rs.astasad.app.features.activities.ActivityEditViewModel
 import rs.astasad.app.features.activities.ActivityManagementScreen
 import rs.astasad.app.features.activities.ActivityManagementViewModel
 import rs.astasad.app.features.admin.AdminDashboardScreen
+import rs.astasad.app.features.admin.CatalogArchiveDialog
+import rs.astasad.app.features.admin.CatalogArchiveViewModel
 import rs.astasad.app.features.auth.AuthSession
 import rs.astasad.app.features.auth.AuthViewModel
 import rs.astasad.app.features.auth.LoginScreen
+import rs.astasad.app.features.auth.InvitationRegistrationViewModel
+import rs.astasad.app.features.auth.InvitationRedemption
+import rs.astasad.app.features.auth.InvitationSignUp
 import rs.astasad.app.features.auth.LogoutState
 import rs.astasad.app.features.auth.ProfileSessionScreen
 import rs.astasad.app.features.auth.ProfileSessionViewModel
@@ -89,9 +97,16 @@ internal fun AstaNavHost(
     createQuestionDetail: (String, UserProfile) -> QuestionDetailViewModel,
     adminUsers: AdminUserTools? = null,
     createMyEnrollments: ((UserProfile) -> MyEnrollmentsViewModel)? = null,
-    createRoster: ((String, UserProfile) -> ParticipantManagementViewModel)? = null
+    createRoster: ((String, UserProfile) -> ParticipantManagementViewModel)? = null,
+    createCatalogArchive: (() -> CatalogArchiveViewModel)? = null,
+    invitationRegistration: InvitationRegistrationViewModel? = null
 ) {
     val session by authViewModel.session.collectAsStateWithLifecycle()
+    var signingUp by remember { mutableStateOf(false) }
+    LaunchedEffect(session) {
+        if (session != AuthSession.SignedOut) signingUp = false
+        else invitationRegistration?.clear()
+    }
     when (val currentSession = session) {
         is AuthSession.SignedIn -> {
             val profileSession by profileViewModel.session.collectAsStateWithLifecycle()
@@ -103,13 +118,18 @@ internal fun AstaNavHost(
                 key(profile.id, profile.role, profile.schoolId) {
                     SignedInNavHost(
                         profile, logout, authViewModel::signOut, activityFeedFactory, createActivityDetail,
-                        createActivityForm, editActivityForm, manageActivities, createForum, createQuestionDetail, adminUsers, createMyEnrollments, createRoster
+                        createActivityForm, editActivityForm, manageActivities, createForum, createQuestionDetail, adminUsers, createMyEnrollments, createRoster, createCatalogArchive
                     )
                 }
             } else {
                 AstaAppScaffold(title = null, bottomBar = {}) { modifier ->
                     Box(modifier.fillMaxSize()) {
-                        ProfileSessionScreen(state, logout, profileViewModel::retryProfile, authViewModel::signOut)
+                        ProfileSessionScreen(
+                            state, logout, profileViewModel::retryProfile, authViewModel::signOut,
+                            invitation = invitationRegistration?.let { model ->
+                                { InvitationRedemption(model, currentSession.userId) }
+                            }
+                        )
                     }
                 }
             }
@@ -123,7 +143,14 @@ internal fun AstaNavHost(
                     ) { CircularProgressIndicator() }
                     AuthSession.SignedOut -> {
                         val form by authViewModel.loginForm.collectAsStateWithLifecycle()
-                        LoginScreen(form, authViewModel::updateEmail, authViewModel::updatePassword, authViewModel::signIn)
+                        if (signingUp && invitationRegistration != null) {
+                            InvitationSignUp(invitationRegistration, onBack = { signingUp = false })
+                        } else {
+                            LoginScreen(
+                                form, authViewModel::updateEmail, authViewModel::updatePassword, authViewModel::signIn,
+                                onInvitation = invitationRegistration?.let { { signingUp = true } }
+                            )
+                        }
                     }
                     is AuthSession.Unavailable -> AstaPlaceholderContent(
                         title = stringResource(R.string.app_name),
@@ -153,7 +180,8 @@ private fun SignedInNavHost(
     createQuestionDetail: (String, UserProfile) -> QuestionDetailViewModel,
     adminUsers: AdminUserTools?,
     createMyEnrollments: ((UserProfile) -> MyEnrollmentsViewModel)?,
-    createRoster: ((String, UserProfile) -> ParticipantManagementViewModel)?
+    createRoster: ((String, UserProfile) -> ParticipantManagementViewModel)?,
+    createCatalogArchive: (() -> CatalogArchiveViewModel)?
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -267,7 +295,11 @@ private fun SignedInNavHost(
             showingQuestionForm -> stringResource(R.string.forum_create)
             selectedTab == AstaDestination.Forum -> stringResource(R.string.forum_title)
             showingUsers -> stringResource(R.string.admin_users_title)
-            userEntry != null -> stringResource(if (userEntry.isNewAdminUser()) R.string.add_user_title else R.string.admin_users_edit)
+            userEntry != null -> stringResource(when {
+                userEntry.isNewAdminUser() && userTools?.usesInvitations == true -> R.string.invitation_create
+                userEntry.isNewAdminUser() -> R.string.add_user_title
+                else -> R.string.admin_users_edit
+            })
             showingManage -> stringResource(R.string.activity_manage_title)
             editEntry != null -> stringResource(R.string.activity_detail_edit)
             showingEnrollments -> stringResource(R.string.my_enrollments_title)
@@ -290,11 +322,37 @@ private fun SignedInNavHost(
             startDestination = AstaDestination.Dashboard.route,
             modifier = modifier.fillMaxSize()
         ) {
-            composable(AstaDestination.Dashboard.route) {
+            composable(AstaDestination.Dashboard.route) { entry ->
                 when (profile.role) {
-                    UserRole.ADMIN -> AdminDashboardScreen(
-                        onCreateActivity = openCreate, onManageActivities = openManage, onManageUsers = openUsers
-                    )
+                    UserRole.ADMIN -> {
+                        var catalogOpen by rememberSaveable { mutableStateOf(false) }
+                        val catalog = createCatalogArchive?.let { create ->
+                            remember(entry) {
+                                val factory = viewModelFactory { initializer { create() } }
+                                ViewModelProvider(entry, factory)[CatalogArchiveViewModel::class.java]
+                            }
+                        }
+                        AdminDashboardScreen(
+                            onCreateActivity = openCreate, onManageActivities = openManage, onManageUsers = openUsers,
+                            onArchiveCatalog = catalog?.let {
+                                {
+                                    it.showSchools()
+                                    catalogOpen = true
+                                }
+                            }
+                        )
+                        if (catalogOpen && catalog != null) {
+                            val state by catalog.state.collectAsStateWithLifecycle()
+                            LaunchedEffect(catalog) {
+                                if (state.entries.isEmpty() && !state.busy && state.message == null) catalog.refresh()
+                            }
+                            CatalogArchiveDialog(
+                                state, catalog::showSchools, catalog::showPrograms, catalog::refresh,
+                                catalog::archive, catalog::edit, catalog::changeEditor, catalog::save,
+                                catalog::closeEditor, onClose = { catalogOpen = false }
+                            )
+                        }
+                    }
                     UserRole.PROFESSOR -> ProfessorDashboardScreen(onCreateActivity = openCreate, onManageActivities = openManage)
                     UserRole.STUDENT -> StudentDashboardScreen()
                     UserRole.HIGHSCHOOL_STUDENT -> HighSchoolDashboardScreen()

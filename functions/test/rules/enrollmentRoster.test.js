@@ -85,8 +85,8 @@ test('SPARK-05 scoped roster Rules', { timeout: 120_000 }, async (suite) => {
     if (cloud) {
       await assertSucceeds(getDocFromServer(doc(professor, 'activities', 'first')));
       await assertFails(getDocFromServer(doc(professor, 'activities', 'other')));
-      await assertFails(getDocFromServer(doc(admin, 'users', student)));
     }
+    assert.equal((await assertSucceeds(getDocFromServer(doc(admin, 'users', student)))).id, student);
   });
 
   await suite.test('pages have exact revisions and stable order across every status', async () => {
@@ -150,10 +150,9 @@ test('SPARK-05 scoped roster Rules', { timeout: 120_000 }, async (suite) => {
         await assertFails(getDocsFromServer(query(collection(db, 'users'), where('email', '==', email), limit(1))));
       }
     }
-    if (cloud) {
-      const db = client('admin');
-      await assertFails(getDocsFromServer(query(collection(db, 'users'),
-        where('email', '==', student + '@example.invalid'), limit(1))));
-    }
+    const db = client('admin');
+    const matches = await assertSucceeds(getDocsFromServer(query(collection(db, 'users'),
+      where('email', '==', student + '@example.invalid'), limit(1))));
+    assert.deepEqual(matches.docs.map((item) => item.id), [student]);
   });
 });

@@ -11,13 +11,17 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import rs.astasad.app.data.repository.firebase.FirebaseActivityRepository
 import rs.astasad.app.data.repository.firebase.FirebaseAuthRepository
+import rs.astasad.app.data.repository.firebase.FirebaseAccountInvitationRepository
 import rs.astasad.app.data.repository.firebase.FirebaseAdminUserRepository
 import rs.astasad.app.data.repository.firebase.FirebaseQuestionRepository
 import rs.astasad.app.data.repository.firebase.FirebaseAnswerRepository
 import rs.astasad.app.data.repository.firebase.FirebaseSchoolRepository
+import rs.astasad.app.data.repository.firebase.FirebaseProgramRepository
 import rs.astasad.app.data.repository.firebase.FirebaseEnrollmentRepository
 import rs.astasad.app.data.repository.firebase.FirestoreSessionProfileRepository
+import rs.astasad.app.features.admin.CatalogArchiveViewModel
 import rs.astasad.app.features.auth.AuthViewModel
+import rs.astasad.app.features.auth.InvitationRegistrationViewModel
 import rs.astasad.app.features.auth.ProfileSessionViewModel
 import rs.astasad.app.features.activities.ActivityFeedViewModel
 import rs.astasad.app.features.activities.ActivityCreateViewModel
@@ -56,9 +60,12 @@ class MainActivity : ComponentActivity() {
         val profileViewModel = ViewModelProvider(this, profileFactory)[ProfileSessionViewModel::class.java]
         val activities = FirebaseActivityRepository(applicationContext)
         val schools = FirebaseSchoolRepository(applicationContext)
-        val adminUsers = if (FirebaseAdminUserRepository.isAvailable) {
-            AdminUserTools(FirebaseAdminUserRepository(applicationContext), schools)
-        } else null
+        val programs = FirebaseProgramRepository(applicationContext)
+        val adminUsers = AdminUserTools(FirebaseAdminUserRepository(applicationContext), schools)
+        val invitationFactory = viewModelFactory {
+            initializer { InvitationRegistrationViewModel(FirebaseAccountInvitationRepository(applicationContext)) }
+        }
+        val invitationRegistration = ViewModelProvider(this, invitationFactory)[InvitationRegistrationViewModel::class.java]
         val activityFeedFactory = viewModelFactory {
             initializer {
                 ActivityFeedViewModel(activities, schools)
@@ -86,6 +93,8 @@ class MainActivity : ComponentActivity() {
                         )
                     },
                     adminUsers = adminUsers,
+                    invitationRegistration = invitationRegistration,
+                    createCatalogArchive = { CatalogArchiveViewModel(schools, programs) },
                     createRoster = { id, profile ->
                         ParticipantManagementViewModel(id, profile, activities, FirebaseEnrollmentRepository(applicationContext, profile.id))
                     },

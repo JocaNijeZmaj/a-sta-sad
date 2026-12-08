@@ -1,5 +1,7 @@
 # Spark architecture and local regression baseline
 
+For the current cloud APK and emulator setup, see [SPARK-12](SPARK_MIGRATION.md#spark-12--firebase-spark-cloud-apk). This document records the SPARK-00 baseline.
+
 SPARK-00 separates the production target from the working Phase 4 emulator baseline. The target uses the Android Firebase SDK directly with Firebase Authentication and Cloud Firestore on Spark. Firestore Security Rules are responsible for authorizing direct client operations. Role, school, ownership, and counter protections continue to apply. The local Firebase Emulator Suite remains the development and regression environment.
 
 ## Cleanup audit

@@ -5,6 +5,8 @@
   "engines": { "node": "22" },
   "scripts": {
     "test": "node --test firestore.test.js",
+    "test:account-invitations": "node --test accountInvitations.test.js",
+    "test:catalog-archive": "node --test catalogArchive.test.js",
     "test:activities": "node --test activities.test.js",
     "test:activity-schedule": "node --test activitySchedule.test.js",
     "test:questions": "node --test questions.test.js",

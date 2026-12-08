@@ -109,7 +109,18 @@ npm exec --yes --package=firebase-tools -- firebase emulators:start --only auth,
 
    This development permission is only declared in debug. See [Android's local-network permission guide](https://developer.android.com/privacy-and-security/local-network-permission).
 
-Without `google-services.json`, the app builds and launches with a Firebase configuration message and keeps Activities, Forum, and Profile closed. With the file present, debug uses the local Auth, Firestore, and Functions emulators. Release keeps Firebase initialization and local callable access disabled during the cleanup baseline. The intended deployment uses the Android Firebase SDK with Authentication and Firestore on Spark. [Spark architecture and migration scope](docs/SPARK_ARCHITECTURE.md).
+Without `google-services.json`, the emulator debug variant builds and shows a Firebase configuration message. With the file present, debug connects to the local Firebase Auth and Firestore emulators. Use the Functions emulator only for the legacy backend regression suites.
+
+### Cloud APK
+
+Use the **cloudDebug** variant for the Spark project. Put the Firebase Console Android config for `a-sta-sad-dev` and `rs.astasad.app` in `app/src/cloudDebug/google-services.json`, then build and install:
+
+```sh
+./gradlew :app:assembleCloudDebug
+adb install -r app/build/outputs/apk/cloudDebug/app-cloudDebug.apk
+```
+
+The cloud variant needs an internet connection and an invited account. See the [Spark build, bootstrap and verification guide](docs/SPARK_MIGRATION.md#spark-12--firebase-spark-cloud-apk).
 
 #### Test login and logout locally
 

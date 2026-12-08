@@ -30,7 +30,5 @@ internal class FakeEnrollmentRepository(private val demoUserId: String) : Enroll
 
     override suspend fun listParticipantPage(activityId: String, after: EnrollmentCursor?): RosterPage = unsupportedDemoOperation()
     override suspend fun getParticipant(activityId: String, studentId: String): RosterParticipant? = unsupportedDemoOperation()
-    override suspend fun lookupParticipant(activityId: String, email: String): ParticipantIdentity? = unsupportedDemoOperation()
-    override suspend fun addParticipant(activityId: String, studentId: String): Enrollment = unsupportedDemoOperation()
     override suspend fun removeParticipant(activityId: String, studentId: String, revision: Instant): Unit = unsupportedDemoOperation()
 }

@@ -12,9 +12,9 @@ class CatalogFailure(
         INVALID_INPUT,
         INVALID_SCHOOL_REFERENCE,
         MALFORMED_DOCUMENT,
-        REFERENCED,
+        ARCHIVED,
+        STALE_REVISION,
         UNAVAILABLE,
-        DELETE_UNAVAILABLE,
         /** Creation was confirmed. Use documentId to reload the row. */
         CREATED_RESULT_UNAVAILABLE,
         UNEXPECTED

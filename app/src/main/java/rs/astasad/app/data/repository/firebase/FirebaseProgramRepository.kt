@@ -16,9 +16,10 @@ class FirebaseProgramRepository(context: Context) : ProgramRepository {
     override suspend fun listPrograms(schoolId: String): List<Program> {
         requireCatalogId(schoolId)
         return catalogOperation {
-            programs.whereEqualTo("schoolId", schoolId)
-                .orderBy("title").orderBy(FieldPath.documentId()).limit(CATALOG_PAGE_SIZE)
-                .get(Source.SERVER).await().map { decodeProgram(it.id, it.data) }
+            val parent = catalog.db.collection(SCHOOLS).document(schoolId).get(Source.SERVER).await()
+            if (!parent.exists() || parent.contains("archivedAt") || parent.contains("archivedFromUpdatedAt")) emptyList()
+            else programs.whereEqualTo("schoolId", schoolId)
+                .orderBy("title").orderBy(FieldPath.documentId()).listActiveCatalog(::decodeProgram)
         }
     }
 
@@ -36,7 +37,10 @@ class FirebaseProgramRepository(context: Context) : ProgramRepository {
         val fields = catalogCreateFields(mapOf("schoolId" to schoolId, "title" to title, "description" to description))
         val created = catalogOperation(document.id) {
             db.runTransaction { transaction ->
-                if (!transaction.get(school).exists()) return@runTransaction false
+                val parent = transaction.get(school)
+                if (!parent.exists() || parent.contains("archivedAt") || parent.contains("archivedFromUpdatedAt")) {
+                    return@runTransaction false
+                }
                 transaction.set(document, fields)
                 true
             }.await()
@@ -51,5 +55,5 @@ class FirebaseProgramRepository(context: Context) : ProgramRepository {
         programs.document(programId).updateCatalog(mapOf("title" to title, "description" to description))
     }
 
-    override suspend fun deleteProgram(programId: String) = catalog.delete(PROGRAMS, programId)
+    override suspend fun deleteProgram(programId: String) = catalog.archive(PROGRAMS, programId)
 }

@@ -16,7 +16,8 @@ internal fun decodeSchool(id: String, data: Map<String, Any?>): School {
         description = document.requiredText("description"),
         website = document.optionalText("website"),
         createdAt = createdAt.toInstant(),
-        updatedAt = updatedAt.toInstant()
+        updatedAt = updatedAt.toInstant(),
+        archivedAt = document.archivedAt(createdAt, updatedAt)?.toInstant()
     )
 }
 
@@ -31,7 +32,8 @@ internal fun decodeProgram(id: String, data: Map<String, Any?>): Program {
         title = document.requiredText("title"),
         description = document.requiredText("description"),
         createdAt = createdAt.toInstant(),
-        updatedAt = updatedAt.toInstant()
+        updatedAt = updatedAt.toInstant(),
+        archivedAt = document.archivedAt(createdAt, updatedAt)?.toInstant()
     )
 }
 
@@ -51,8 +53,20 @@ private class CatalogDocument(private val id: String, private val data: Map<Stri
         return createdAt to updatedAt
     }
 
+    fun archivedAt(createdAt: Timestamp, updatedAt: Timestamp): Timestamp? {
+        if (!data.containsKey("archivedAt") && !data.containsKey("archivedFromUpdatedAt")) return null
+        val archive = data["archivedAt"] as? Timestamp ?: malformed()
+        val previous = data["archivedFromUpdatedAt"] as? Timestamp ?: malformed()
+        if (archive != updatedAt || previous < createdAt || previous >= archive) malformed()
+        return archive
+    }
+
     private fun malformed(): Nothing = throw CatalogFailure(Reason.MALFORMED_DOCUMENT, id)
 }
+
+internal fun catalogArchiveReceiptMatches(data: Map<String, Any?>, revision: Timestamp): Boolean =
+    data["archivedFromUpdatedAt"] == revision && data["archivedAt"] is Timestamp &&
+        data["archivedAt"] == data["updatedAt"]
 
 internal fun validCatalogId(id: String): Boolean =
     id.isNotEmpty() && id == id.trim() && '/' !in id && id != "." && id != ".." &&

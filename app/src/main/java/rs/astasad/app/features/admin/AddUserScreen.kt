@@ -1,5 +1,13 @@
 package rs.astasad.app.features.admin
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.PersistableBundle
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +26,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -54,6 +63,25 @@ internal fun AdminUserEditorScreen(
             Text(stringResource(R.string.admin_users_loading))
             return@Column
         }
+        val invitation = state.invitation
+        if (invitation != null) {
+            val context = LocalContext.current
+            val label = stringResource(R.string.invitation_code)
+            val expiry = remember(invitation.expiresAt) {
+                DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT).withLocale(Locale.forLanguageTag("sr-Latn-RS"))
+                    .withZone(ZoneId.systemDefault()).format(invitation.expiresAt)
+            }
+            Text(stringResource(R.string.invitation_pending, state.form.email, expiry))
+            Text(invitation.code, style = MaterialTheme.typography.bodyMedium)
+            AstaButton(stringResource(R.string.invitation_copy), onClick = {
+                val clip = ClipData.newPlainText(label, invitation.code)
+                clip.description.extras = PersistableBundle().apply {
+                    putBoolean("android.content.extra.IS_SENSITIVE", true)
+                }
+                context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
+            })
+            return@Column
+        }
         val user = state.user
         if (!state.creating && user == null) {
             state.error?.let { AstaErrorMessage(stringResource(it)) }
@@ -62,10 +90,11 @@ internal fun AdminUserEditorScreen(
         }
         if (user != null) {
             val status = when {
-                user.deactivated && user.authEnabled -> R.string.admin_users_disable_pending
+                user.deactivated && state.usesInvitations -> R.string.invitation_app_deactivated
+                user.deactivated && user.authEnabled == true -> R.string.admin_users_disable_pending
                 user.deactivated -> R.string.admin_users_deactivated
                 user.provisioning -> R.string.admin_users_provisioning
-                !user.authEnabled -> R.string.admin_users_auth_disabled
+                user.authEnabled == false -> R.string.admin_users_auth_disabled
                 else -> user.profile.status.labelId()
             }
             Text(stringResource(status), style = MaterialTheme.typography.titleMedium)
@@ -81,12 +110,16 @@ internal fun AdminUserEditorScreen(
         }
         if (state.canEdit) {
             AstaButton(
-                stringResource(if (state.creating) R.string.add_user_submit else R.string.admin_users_save),
+                stringResource(when {
+                    state.creating && state.usesInvitations -> R.string.invitation_create
+                    state.creating -> R.string.add_user_submit
+                    else -> R.string.admin_users_save
+                }),
                 onSave, Modifier.fillMaxWidth()
             )
         }
         if (user != null && !state.self && !state.stale && !user.provisioning) {
-            if (!user.deactivated && user.authEnabled && user.profile.status == AccountStatus.ACTIVE) {
+            if (!state.usesInvitations && !user.deactivated && user.authEnabled == true && user.profile.status == AccountStatus.ACTIVE) {
                 OutlinedButton(onClick = onOnboarding, enabled = !state.busy, shape = MaterialTheme.shapes.medium) {
                     Text(stringResource(R.string.admin_users_invite))
                 }
@@ -149,11 +182,11 @@ private fun AdminUserStatusActions(state: AdminUserEditorState, onStatus: (Admin
     var confirmation by rememberSaveable { mutableStateOf<AdminUserAction?>(null) }
     val actions = buildList {
         if (!user.deactivated && user.profile.status == AccountStatus.ACTIVE) add(AdminUserAction.BAN)
-        if (!user.deactivated && user.profile.status == AccountStatus.BANNED && user.authEnabled) add(AdminUserAction.REACTIVATE)
-        if (!user.deactivated || user.authEnabled) add(AdminUserAction.DEACTIVATE)
+        if (!user.deactivated && user.profile.status == AccountStatus.BANNED && user.authEnabled != false) add(AdminUserAction.REACTIVATE)
+        if (!user.deactivated || (!state.usesInvitations && user.authEnabled == true)) add(AdminUserAction.DEACTIVATE)
     }
     for (action in actions) {
-        val label = if (action == AdminUserAction.DEACTIVATE && user.deactivated) R.string.admin_users_disable_retry else action.label()
+        val label = action.label(state.usesInvitations, user.deactivated)
         OutlinedButton(
             onClick = { confirmation = action }, enabled = !state.busy,
             modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium
@@ -164,8 +197,11 @@ private fun AdminUserStatusActions(state: AdminUserEditorState, onStatus: (Admin
     if (selected !in actions) return
     AlertDialog(
         onDismissRequest = { confirmation = null },
-        title = { Text(stringResource(selected.label())) },
-        text = { Text(stringResource(selected.confirmation())) },
+        title = { Text(stringResource(selected.label(state.usesInvitations, user.deactivated))) },
+        text = { Text(stringResource(
+            if (state.usesInvitations && selected == AdminUserAction.DEACTIVATE) R.string.invitation_deactivate_confirm
+            else selected.confirmation()
+        )) },
         confirmButton = {
             TextButton(onClick = {
                 confirmation = null
@@ -178,10 +214,14 @@ private fun AdminUserStatusActions(state: AdminUserEditorState, onStatus: (Admin
     )
 }
 
-private fun AdminUserAction.label() = when (this) {
+private fun AdminUserAction.label(appOnly: Boolean, alreadyDeactivated: Boolean) = when (this) {
     AdminUserAction.BAN -> R.string.admin_users_ban
     AdminUserAction.REACTIVATE -> R.string.admin_users_reactivate
-    AdminUserAction.DEACTIVATE -> R.string.admin_users_remove
+    AdminUserAction.DEACTIVATE -> when {
+        appOnly -> R.string.invitation_deactivate_app
+        alreadyDeactivated -> R.string.admin_users_disable_retry
+        else -> R.string.admin_users_remove
+    }
 }
 
 private fun AdminUserAction.confirmation() = when (this) {

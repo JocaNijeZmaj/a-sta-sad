@@ -21,6 +21,7 @@ import rs.astasad.app.data.demo.FakeSchoolRepository
 import rs.astasad.app.data.model.AccountStatus
 import rs.astasad.app.data.model.UserProfile
 import rs.astasad.app.data.model.UserRole
+import rs.astasad.app.data.repository.AdminInvitation
 import rs.astasad.app.data.repository.AdminUserAction
 import rs.astasad.app.data.repository.AdminUserFailure
 import rs.astasad.app.data.repository.AdminUserPage
@@ -77,6 +78,30 @@ class AdminUsersViewModelTest {
         pending.complete("new-user")
         runCurrent()
         assertEquals("new-user", vm.state.value.createdUid)
+        assertFalse(vm.state.value.canEdit)
+    }
+
+    @Test
+    fun invitationRemainsPendingWithoutCreatingOrOpeningAnAccount() = runTest {
+        val pending = AdminInvitation("a".repeat(64), Instant.EPOCH.plusSeconds(3600))
+        val calls = mutableListOf<String>()
+        val repository = object : AdminUserRepository by service {
+            override val usesInvitations = true
+
+            override suspend fun invite(email: String, displayName: String, role: UserRole, schoolId: String?): AdminInvitation {
+                calls.add(email)
+                return pending
+            }
+        }
+        val vm = AdminUserEditorViewModel(null, "admin", repository, schools)
+        vm.change(AdminUserField.NAME) { AdminUserForm("Pozvani", "invited@example.invalid", UserRole.STUDENT) }
+        vm.save()
+        vm.save()
+        runCurrent()
+        assertEquals(listOf("invited@example.invalid"), calls)
+        assertEquals(pending, vm.state.value.invitation)
+        assertNull(vm.state.value.createdUid)
+        assertTrue(service.creates.isEmpty())
         assertFalse(vm.state.value.canEdit)
     }
 

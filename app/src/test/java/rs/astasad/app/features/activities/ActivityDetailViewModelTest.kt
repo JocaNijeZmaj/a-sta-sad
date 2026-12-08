@@ -45,7 +45,7 @@ import rs.astasad.app.data.repository.EnrollmentCursor
 import rs.astasad.app.data.repository.EnrollmentPage
 import rs.astasad.app.data.repository.EnrollmentFailure.Reason
 import rs.astasad.app.data.repository.EnrollmentRepository
-import rs.astasad.app.data.repository.firebase.enrollmentFailureReason
+import rs.astasad.app.data.repository.firebase.enrollmentTransactionFailureReason
 import rs.astasad.app.data.repository.SchoolDetails
 import rs.astasad.app.data.repository.SchoolRepository
 import rs.astasad.app.ui.components.activitySchedule
@@ -337,11 +337,10 @@ class ActivityDetailViewModelTest {
     }
 
     @Test
-    fun callableErrorsDistinguishBusinessRejectionFromUnknownMutationResults() {
-        assertEquals(Reason.FULL, enrollmentFailureReason("RESOURCE_EXHAUSTED", "ACTIVITY_FULL", 429, true))
-        assertEquals(Reason.ACCESS, enrollmentFailureReason("PERMISSION_DENIED", null, 403, true))
-        assertEquals(Reason.OUTCOME_UNKNOWN, enrollmentFailureReason("UNAVAILABLE", null, 0, true))
-        assertEquals(Reason.NETWORK, enrollmentFailureReason("UNAVAILABLE", null, 0, false))
+    fun firestoreTransactionErrorsDistinguishRejectionFromUnknownResults() {
+        assertEquals(Reason.ACCESS, enrollmentTransactionFailureReason("PERMISSION_DENIED"))
+        assertEquals(Reason.CONFLICT, enrollmentTransactionFailureReason("ABORTED"))
+        assertEquals(Reason.OUTCOME_UNKNOWN, enrollmentTransactionFailureReason("UNAVAILABLE"))
     }
 
     @Test
